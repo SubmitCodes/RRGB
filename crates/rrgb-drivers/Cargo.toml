@@ -1,0 +1,10 @@
+[package]
+name = "rrgb-drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hidapi.workspace = true
+rrgb-core.workspace = true

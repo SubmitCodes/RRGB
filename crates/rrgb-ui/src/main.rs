@@ -4,7 +4,10 @@ mod client;
 mod views;
 
 use crate::client::DaemonClient;
-use crate::views::{devices::DevicesViewState, layout::LayoutViewState, settings::SettingsViewState};
+use crate::views::{
+    cooling::CoolingViewState, devices::DevicesViewState, layout::LayoutViewState,
+    settings::SettingsViewState,
+};
 use eframe::egui;
 use egui::{Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 use rrgb_core::{DaemonStateSnapshot, IpcRequest};
@@ -15,6 +18,7 @@ enum ActiveTab {
     Devices,
     Layout,
     Effects,
+    Cooling,
     Settings,
 }
 
@@ -25,6 +29,7 @@ struct RrgbApp {
     tab: ActiveTab,
     devices_view: DevicesViewState,
     layout_view: LayoutViewState,
+    cooling_view: CoolingViewState,
     settings_view: SettingsViewState,
     preview_tex: Option<TextureHandle>,
     last_state_poll: Instant,
@@ -47,6 +52,7 @@ impl RrgbApp {
             tab: ActiveTab::Devices,
             devices_view: DevicesViewState::default(),
             layout_view: LayoutViewState::default(),
+            cooling_view: CoolingViewState::default(),
             settings_view: SettingsViewState::default(),
             preview_tex: None,
             last_state_poll: Instant::now(),
@@ -73,7 +79,8 @@ impl RrgbApp {
             if let Some(tex) = &mut self.preview_tex {
                 tex.set(img, TextureOptions::LINEAR);
             } else {
-                self.preview_tex = Some(ctx.load_texture("rrgb_preview", img, TextureOptions::LINEAR));
+                self.preview_tex =
+                    Some(ctx.load_texture("rrgb_preview", img, TextureOptions::LINEAR));
             }
         }
         self.last_preview_poll = Instant::now();
@@ -94,14 +101,13 @@ impl eframe::App for RrgbApp {
             self.refresh_preview(ctx);
         }
 
-        // Left navigation rail
         egui::SidePanel::left("nav_rail")
             .resizable(false)
-            .exact_width(148.0)
+            .exact_width(152.0)
             .show(ctx, |ui| {
                 ui.add_space(8.0);
                 ui.label(RichText::new("RRGB").strong().size(20.0));
-                ui.label(RichText::new("Rust RGB Engine").weak().small());
+                ui.label(RichText::new("Native Rust RGB & Fans").weak().small());
                 ui.add_space(12.0);
                 ui.separator();
                 ui.add_space(8.0);
@@ -110,10 +116,14 @@ impl eframe::App for RrgbApp {
                     (ActiveTab::Devices, "Devices"),
                     (ActiveTab::Layout, "Layout Canvas"),
                     (ActiveTab::Effects, "Effects"),
+                    (ActiveTab::Cooling, "Cooling & Fans"),
                     (ActiveTab::Settings, "Settings"),
                 ] {
                     if ui
-                        .add_sized([132.0, 28.0], egui::SelectableLabel::new(self.tab == tab, label))
+                        .add_sized(
+                            [136.0, 28.0],
+                            egui::SelectableLabel::new(self.tab == tab, label),
+                        )
                         .clicked()
                     {
                         self.tab = tab;
@@ -122,7 +132,6 @@ impl eframe::App for RrgbApp {
                 }
             });
 
-        // Bottom status bar
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if let Some(ref st) = self.state {
@@ -133,7 +142,10 @@ impl eframe::App for RrgbApp {
                     ui.separator();
                     ui.label(format!("{:.0} FPS", st.metrics.actual_fps));
                     ui.separator();
-                    ui.label(format!("{} devices", st.metrics.active_devices));
+                    ui.label(format!(
+                        "{} devices | {} fans",
+                        st.metrics.active_devices, st.metrics.active_fans
+                    ));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let lbl = if st.config.paused { "Resume" } else { "Pause" };
                         if ui.small_button(lbl).clicked() {
@@ -157,10 +169,12 @@ impl eframe::App for RrgbApp {
             });
         });
 
-        // Main content panel
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(ref err) = self.connection_error {
-                ui.colored_label(Color32::from_rgb(235, 95, 95), format!("Daemon connection: {err}"));
+                ui.colored_label(
+                    Color32::from_rgb(235, 95, 95),
+                    format!("Daemon connection: {err}"),
+                );
                 if ui.button("Retry Connection").clicked() {
                     self.connection_error = self
                         .client
@@ -196,6 +210,13 @@ impl eframe::App for RrgbApp {
                         &mut self.client,
                         &mut needs_refresh,
                     ),
+                    ActiveTab::Cooling => views::cooling::show(
+                        ui,
+                        &state_snapshot,
+                        &mut self.cooling_view,
+                        &mut self.client,
+                        &mut needs_refresh,
+                    ),
                     ActiveTab::Settings => views::settings::show(
                         ui,
                         &state_snapshot,
@@ -211,7 +232,6 @@ impl eframe::App for RrgbApp {
             self.refresh_state();
         }
 
-        // Smooth repaint only at ~15 FPS when previewing, 1 FPS otherwise (keeps idle CPU ~0%)
         let repaint_ms = if matches!(self.tab, ActiveTab::Layout | ActiveTab::Effects) {
             66
         } else {
@@ -221,7 +241,6 @@ impl eframe::App for RrgbApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Disconnect cleanly; rrgb-daemon continues running in the tray.
         self.client.disconnect();
     }
 }
@@ -230,8 +249,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RRGB")
-            .with_inner_size([1020.0, 660.0])
-            .with_min_inner_size([760.0, 480.0]),
+            .with_inner_size([1060.0, 680.0])
+            .with_min_inner_size([780.0, 500.0]),
         ..Default::default()
     };
     eframe::run_native("RRGB", options, Box::new(|_cc| Ok(Box::new(RrgbApp::new()))))

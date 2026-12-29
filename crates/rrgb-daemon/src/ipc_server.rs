@@ -79,7 +79,7 @@ async fn write_async_frame(pipe: &mut NamedPipeServer, resp: &IpcResponse) -> Re
 mod tests {
     use super::*;
     use rrgb_core::{AppConfig, EffectConfig};
-    use rrgb_plugin_host::MockHidTransport;
+    use rrgb_drivers::MockHidTransport;
     use std::path::PathBuf;
     use tokio::net::windows::named_pipe::ClientOptions;
 

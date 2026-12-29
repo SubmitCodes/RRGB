@@ -20,7 +20,7 @@
   "18": "ADDED Requirements",
   "19": "rrgb-ui/src/main.rs",
   "20": "DaemonStateSnapshot",
-  "21": "builtin_modules.rs",
+  "21": "WorkerCommand",
   "22": "layout.rs",
   "23": "RrgbApp",
   "24": "rrgb-daemon/src/main.rs",
@@ -29,7 +29,7 @@
   "27": "DaemonClient",
   "28": "Tasks",
   "29": "RRGB",
-  "30": "ActiveTab",
+  "30": "settings.rs",
   "31": "rrgb-core",
   "32": "AGENTS.md",
   "33": "mod.rs"

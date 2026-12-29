@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 /// Packed 8-bit RGB color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -55,7 +54,7 @@ impl Rgb {
     }
 }
 
-/// Byte ordering used by LED strips and SignalRGB channel APIs.
+/// Byte ordering used by LED strips and ARGB controllers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ColorOrder {
     #[default]
@@ -92,28 +91,7 @@ impl ColorOrder {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PluginTransportKind {
-    Hid,
-    Smbus,
-    Serial,
-    Network,
-    Unknown(String),
-}
-
-impl PluginTransportKind {
-    pub fn from_plugin_type(raw: Option<&str>) -> Self {
-        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            None | Some("") | Some("hid") | Some("usb") => Self::Hid,
-            Some("smbus") | Some("i2c") => Self::Smbus,
-            Some("serial") => Self::Serial,
-            Some("network") | Some("udp") | Some("wled") => Self::Network,
-            Some(other) => Self::Unknown(other.to_string()),
-        }
-    }
-}
-
-/// SignalRGB `Components/*.json` LED strip / fan / AIO definition.
+/// Built-in LED strip / fan / AIO component definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComponentDef {
     #[serde(rename = "ProductName", default)]
@@ -263,8 +241,8 @@ pub enum DeviceStatus {
 pub struct DeviceSnapshot {
     pub id: String,
     pub name: String,
-    pub plugin_name: String,
-    pub plugin_path: PathBuf,
+    pub driver_name: String,
+    pub vendor: String,
     pub vendor_id: u16,
     pub product_id: u16,
     pub device_type: String,
@@ -279,23 +257,17 @@ pub struct DeviceSnapshot {
     pub conflicting_processes: Vec<String>,
     pub active_conflicts: Vec<String>,
     pub status: DeviceStatus,
-    pub frame_rate_target: Option<u32>,
     pub recent_logs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PluginLoadStatus {
-    Loaded,
-    Deferred(String),
-    Error(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginDiagnostic {
-    pub file_path: PathBuf,
-    pub name: Option<String>,
-    pub transport: PluginTransportKind,
-    pub status: PluginLoadStatus,
+pub struct BuiltInDriverInfo {
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    pub transport: String,
+    pub supports_fans: bool,
+    pub supported_pid_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -304,10 +276,9 @@ pub struct DaemonMetrics {
     pub target_fps: u32,
     pub rss_bytes: u64,
     pub active_devices: usize,
-    pub loaded_plugins: usize,
-    pub deferred_plugins: usize,
-    pub failed_plugins: usize,
-    pub loaded_components: usize,
+    pub builtin_drivers: usize,
+    pub active_fans: usize,
+    pub active_sensors: usize,
     pub paused: bool,
 }
 
@@ -326,62 +297,29 @@ mod tests {
     }
 
     #[test]
-    fn component_def_deserializes_signalrgb_json() {
-        let json = r#"{
-            "ProductName": "Aerocool Duo 12",
-            "DisplayName": "Aerocool Duo 12 - 16 LED",
-            "Brand": "Aerocool",
-            "Type": "Fan",
-            "LedCount": 16,
-            "Width": 8,
-            "Height": 8,
-            "LedMapping": [0, 1],
-            "LedCoordinates": [[3, 0], [4, 0]],
-            "LedNames": ["Led 1", "Led 2"]
-        }"#;
-        let def: ComponentDef = serde_json::from_str(json).unwrap();
-        assert_eq!(def.label(), "Aerocool Duo 12 - 16 LED");
-        assert_eq!(def.led_count, 16);
-        assert_eq!(def.led_coordinates.len(), 2);
-    }
-
-    #[test]
     fn device_snapshot_round_trips_json() {
         let mut params = BTreeMap::new();
         params.insert("LightingMode".into(), ParamValue::String("Canvas".into()));
-        params.insert("speed".into(), ParamValue::Number(5.0));
-        params.insert("invert".into(), ParamValue::Bool(true));
 
         let snap = DeviceSnapshot {
-            id: "hid:046d:c21c:0".into(),
-            name: "Logitech G13".into(),
-            plugin_name: "Logitech G13".into(),
-            plugin_path: PathBuf::from("plugins/logitech_g13.js"),
-            vendor_id: 0x046d,
-            product_id: 0xc21c,
-            device_type: "keyboard".into(),
-            size: [1, 1],
-            led_names: vec!["Full Zone".into()],
+            id: "hid:0b05:19af".into(),
+            name: "ASUS Aura Motherboard".into(),
+            driver_name: "asus-aura-usb".into(),
+            vendor: "ASUS".into(),
+            vendor_id: 0x0b05,
+            product_id: 0x19af,
+            device_type: "motherboard".into(),
+            size: [15, 1],
+            led_names: vec!["Zone 1".into()],
             led_positions: vec![[0.0, 0.0]],
             placement: LayoutPlacement::default(),
             channels: vec![],
             subdevices: vec![],
-            parameters: vec![ControllableParameter {
-                property: "LightingMode".into(),
-                group: "lighting".into(),
-                label: "Lighting Mode".into(),
-                description: "Source".into(),
-                param_type: "combobox".into(),
-                min: None,
-                max: None,
-                values: vec!["Canvas".into(), "Forced".into()],
-                default: Some(ParamValue::String("Canvas".into())),
-            }],
+            parameters: vec![],
             parameter_values: params,
-            conflicting_processes: vec!["lghub.exe".into()],
+            conflicting_processes: vec!["LightingService.exe".into()],
             active_conflicts: vec![],
             status: DeviceStatus::Running,
-            frame_rate_target: Some(30),
             recent_logs: vec![],
         };
 

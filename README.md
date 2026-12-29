@@ -1,15 +1,6 @@
 # RRGB
 
-An ultra-lightweight, native Rust RGB & hardware controller for Windows designed to run **SignalRGB-compatible `.js` device plugins** and `Components/*.json` definitions without bundling Chromium, WebKit, or Qt.
-
-## Measured Footprint (Windows x64 Release)
-
-| Process | Binary Size | Working Set (RSS) |
-| --- | --- | --- |
-| `rrgb-daemon.exe` (background engine + tray) | 3.11 MB | **~15.3 MB** |
-| `rrgb-ui.exe` (native `egui` window) | 4.40 MB | Drops to **0 MB** on window close |
-
-When the UI window is closed, `rrgb-ui.exe` exits completely (releasing all GPU/OpenGL driver working set) while `rrgb-daemon.exe` continues rendering effects and driving USB HID devices from the Windows system tray at ~15 MB RAM.
+A 100% standalone, pure native Rust RGB & fan controller for Windows — zero external plugin dependencies, zero embedded browsers (no Chromium, WebView2, WebKit, or Qt).
 
 ## Architecture
 
@@ -22,17 +13,26 @@ When the UI window is closed, `rrgb-ui.exe` exits completely (releasing all GPU/
 +-------------------------------------------------------------------+
 |  rrgb-daemon.exe (Background engine + Windows tray + power hooks) |
 |  - 320x200 2D spatial canvas & native Rust effects (10-60 FPS)    |
-|  - Isolated per-device worker threads with USB HID hot-plug       |
-|  - Embedded QuickJS (rquickjs) SignalRGB plugin host (~1-2 MB)    |
-|  - Native Windows USB HID (hidapi windows-native)                 |
+|  - Built-in native Rust RGB & USB cooling drivers (hidapi + UDP)  |
+|  - NVIDIA NVAPI GPU telemetry & fan control + curve engine        |
+|  - Exit/suspend safety failsafe (restores firmware/auto fan mode) |
 +-------------------------------------------------------------------+
 ```
 
 ### Workspace Crates
-- `crates/rrgb-core` — Shared domain models, `320x200` 2D spatial canvas & LED projection, built-in native effects (`Solid`, `RainbowWave`, `LinearGradient`, `Breathing`), persistent TOML config (`%APPDATA%\RRGB\config.toml`), and length-prefixed JSON Named Pipe IPC protocol.
-- `crates/rrgb-plugin-host` — Embedded QuickJS (`rquickjs`) runtime implementing SignalRGB's `device.*` host API, `@SignalRGB/*` built-in ES module shims, `Components/*.json` loader, `Validate(endpoint)` matching, and Windows `hidapi` / mock HID transports.
-- `crates/rrgb-daemon` — Single-instance Windows background daemon, deterministic render loop, per-device fault-isolated workers, system tray menu, and `WM_POWERBROADCAST` suspend/resume handling.
-- `crates/rrgb-ui` — Native `egui` desktop interface with Devices inspector (dynamic `ControllableParameters` + ARGB channel component assignment), interactive 2D Layout Canvas, Effects editor, and Settings/Diagnostics.
+- `crates/rrgb-core` — Domain models, `320x200` 2D spatial canvas & LED transform projection, built-in LED component presets (fans, strips, AIO pumps), built-in native effects (`Solid`, `RainbowWave`, `LinearGradient`, `Breathing`), fan curve & sensor types, persistent TOML config (`%APPDATA%\RRGB\config.toml`), and Named Pipe IPC framing.
+- `crates/rrgb-drivers` — Standalone native Rust device-family drivers:
+  - **ASUS Aura USB Motherboards & ARGB Headers** (`0x0B05`)
+  - **Corsair Commander Core / Core XT** (`0x1B1C` — unified RGB + 6 PWM fans + coolant temp)
+  - **Corsair Lighting Node Pro / Core / Commander Pro** (`0x1B1C`)
+  - **NZXT Smart Device V2 / RGB & Fan Controller** (`0x1E71` — RGB + fans)
+  - **Lian Li Uni Fan SL / AL / SL-Infinity / Strimer** (`0x0CF2`)
+  - **Razer Chroma Peripherals** (`0x1532`)
+  - **Logitech Lightsync HID++ Peripherals** (`0x046D`)
+  - **WLED Network Strips** (UDP DRGB)
+- `crates/rrgb-cooling` — Dynamic `nvapi64.dll` NVIDIA GPU temperature & fan controller, PawnIO availability check, and multi-point `FanCurveEngine` (`Max`/`Average` mixed sensors, hysteresis, ramp up/down smoothing, Auto failsafe).
+- `crates/rrgb-daemon` — Single-instance Windows tray daemon, deterministic render loop, 1 Hz cooling/fan supervisor, USB hot-plug polling, suspend/resume handling, and `\\.\pipe\rrgb` Named Pipe IPC server.
+- `crates/rrgb-ui` — Native `egui` desktop UI with **Devices**, **Layout Canvas**, **Effects**, **Cooling & Fans**, and **Settings** tabs.
 
 ## Building & Running
 
@@ -45,41 +45,17 @@ cargo test --workspace
 # Build optimized release binaries
 cargo build --workspace --release
 
-# Launch UI (automatically starts rrgb-daemon.exe if not already running)
+# Launch UI (automatically starts rrgb-daemon.exe in the system tray)
 .\target\release\rrgb-ui.exe
-```
-
-You can also run the daemon standalone in the tray or headless:
-
-```powershell
-.\target\release\rrgb-daemon.exe
-# or without tray icon:
-.\target\release\rrgb-daemon.exe --headless
-```
-
-## Loading SignalRGB-Compatible Plugins & Components
-
-RRGB does **not** bundle proprietary third-party plugins in this repository. Two MIT sample plugins and a sample component live in `plugins/samples/` for testing.
-
-To use your own or locally installed SignalRGB plugins & components:
-1. Open **Settings** in `rrgb-ui.exe`.
-2. Click **Detect Local SignalRGB Folders** (or manually add any `.js` plugin / `.json` component directories).
-3. Click **Reload Plugins Now**.
-
-You can also test scanning any plugin directory from the CLI:
-
-```powershell
-cargo run -p rrgb-plugin-host --example scan_smoke -- "<path-to-plugins>" "<path-to-components>"
 ```
 
 ## Roadmap
 
-- **Change 1 (`core-rgb-engine`) — Complete:** Rust workspace, QuickJS SignalRGB HID plugin host, `Components/*.json`, 2D spatial canvas, native effects, tray daemon + Named Pipe IPC, native `egui` UI.
-- **Change 2 — Hardware Sensors & Fan Control:** PawnIO + SuperIO (Nuvoton/ITE) motherboard PWM fan headers, NVAPI/ADL GPU sensors & fans, USB fan controller plugin bridge (`createFanControl`/`getFanlevel`/`setRPM`), custom multi-point curves, hysteresis, and crash failsafe.
-- **Change 3 — SMBus, Serial & Network Devices:** Full `bus.*`, `serial.*`, and `Service.*` host APIs for DDR4/DDR5 RAM, GPU I2C, motherboards, WLED, Hue, Govee, and Nanoleaf.
-- **Change 4 — Advanced Effects:** DXGI Desktop Duplication Screen Ambience, WASAPI loopback Audio Visualizer (FFT), and WGSL custom shaders.
-- **Change 5 — Full Toolset:** Monitoring dashboard, per-app profiles & lock-screen hooks, QuickJS macros/hotkeys, native LCD widget renderer, and expanded conflict management.
+- **Phase 1 (Complete):** 100% standalone pure Rust core, Wave 1 native USB HID & WLED drivers, NVIDIA NVAPI GPU temps/fans, Corsair Commander Core & NZXT USB fan control, interactive fan curve editor, 2D spatial canvas, native effects.
+- **Phase 2:** PawnIO motherboard SuperIO PWM fan headers (Nuvoton NCT679x / ITE IT86xx) & CPU package MSR temperatures, plus SMBus/I2C DDR4/DDR5 RAM & GPU RGB drivers.
+- **Phase 3:** DXGI Desktop Duplication Screen Ambience, WASAPI loopback Audio Visualizer (FFT), and WGSL custom shaders.
+- **Phase 4:** Expanded vendor driver families (MSI Mystic Light, Gigabyte RGB Fusion, SteelSeries, HyperX, Wooting, Keychron, Hue/Govee), per-app profiles, macros, and native AIO LCD widgets.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+GNU General Public License v3.0 or later (`GPL-3.0-or-later`) — see [LICENSE](LICENSE).

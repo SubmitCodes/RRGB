@@ -90,7 +90,7 @@ pub fn run_tray_and_power_loop(supervisor: Arc<DaemonSupervisor>) {
     let menu = Menu::new();
     let item_open = MenuItem::new("Open RRGB", true, None);
     let item_pause = MenuItem::new("Pause / Resume Lighting", true, None);
-    let item_reload = MenuItem::new("Reload Plugins", true, None);
+    let item_reload = MenuItem::new("Rescan Devices", true, None);
     let item_quit = MenuItem::new("Quit RRGB", true, None);
     let _ = menu.append(&item_open);
     let _ = menu.append(&item_pause);
@@ -150,7 +150,8 @@ pub fn run_tray_and_power_loop(supervisor: Arc<DaemonSupervisor>) {
                 } else if ev.id == pause_id {
                     supervisor.toggle_paused();
                 } else if ev.id == reload_id {
-                    supervisor.reload_plugins();
+                    supervisor.stop_all_workers(false);
+                    supervisor.sync_devices();
                 } else if ev.id == quit_id {
                     supervisor.request_shutdown();
                     PostQuitMessage(0);

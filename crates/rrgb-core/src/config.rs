@@ -1,3 +1,4 @@
+use crate::cooling::{FanControlMode, FanCurveConfig};
 use crate::effects::EffectConfig;
 use crate::model::{LayoutPlacement, ParamValue};
 use serde::{Deserialize, Serialize};
@@ -16,12 +17,26 @@ pub enum ConfigError {
     TomlSer(#[from] toml::ser::Error),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WledHostConfig {
+    pub name: String,
+    pub host: String,
+    #[serde(default = "default_wled_port")]
+    pub port: u16,
+    #[serde(default = "default_wled_leds")]
+    pub led_count: u32,
+}
+
+fn default_wled_port() -> u16 {
+    21324
+}
+
+fn default_wled_leds() -> u32 {
+    60
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
-    #[serde(default)]
-    pub plugin_dirs: Vec<PathBuf>,
-    #[serde(default)]
-    pub component_dirs: Vec<PathBuf>,
     #[serde(default = "default_target_fps")]
     pub target_fps: u32,
     #[serde(default = "default_brightness")]
@@ -36,9 +51,14 @@ pub struct AppConfig {
     pub placements: BTreeMap<String, LayoutPlacement>,
     #[serde(default)]
     pub device_params: BTreeMap<String, BTreeMap<String, ParamValue>>,
-    /// `device_id -> channel_name -> list of component DisplayName labels`.
     #[serde(default)]
     pub channel_components: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    #[serde(default)]
+    pub wled_hosts: Vec<WledHostConfig>,
+    #[serde(default = "default_fan_curves")]
+    pub fan_curves: Vec<FanCurveConfig>,
+    #[serde(default)]
+    pub fan_modes: BTreeMap<String, FanControlMode>,
 }
 
 fn default_target_fps() -> u32 {
@@ -53,11 +73,16 @@ fn default_true() -> bool {
     true
 }
 
+fn default_fan_curves() -> Vec<FanCurveConfig> {
+    vec![
+        FanCurveConfig::default_balanced(),
+        FanCurveConfig::default_quiet(),
+    ]
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            plugin_dirs: Vec::new(),
-            component_dirs: Vec::new(),
             target_fps: default_target_fps(),
             brightness: default_brightness(),
             paused: false,
@@ -66,6 +91,9 @@ impl Default for AppConfig {
             placements: BTreeMap::new(),
             device_params: BTreeMap::new(),
             channel_components: BTreeMap::new(),
+            wled_hosts: Vec::new(),
+            fan_curves: default_fan_curves(),
+            fan_modes: BTreeMap::new(),
         }
     }
 }
@@ -102,52 +130,9 @@ impl AppConfig {
     pub fn normalize(&mut self) {
         self.target_fps = self.target_fps.clamp(10, 60);
         self.brightness = self.brightness.clamp(0.0, 1.0);
-    }
-
-    /// Detect local SignalRGB plugin and component directories on Windows without
-    /// bundling any third-party files. Returns `(plugin_dirs, component_dirs)`.
-    pub fn detect_local_signalrgb_dirs() -> (Vec<PathBuf>, Vec<PathBuf>) {
-        let mut plugin_dirs = Vec::new();
-        let mut component_dirs = Vec::new();
-
-        if let Some(local_app) = dirs::data_local_dir() {
-            let vortx = local_app.join("VortxEngine");
-            if let Ok(entries) = fs::read_dir(&vortx) {
-                let mut app_dirs: Vec<PathBuf> = entries
-                    .filter_map(|e| e.ok().map(|d| d.path()))
-                    .filter(|p| {
-                        p.is_dir()
-                            && p.file_name()
-                                .and_then(|n| n.to_str())
-                                .is_some_and(|n| n.starts_with("app-"))
-                    })
-                    .collect();
-                app_dirs.sort();
-                if let Some(latest) = app_dirs.last() {
-                    let plugins = latest.join("Signal-x64").join("Plugins");
-                    let components = latest.join("Signal-x64").join("Components");
-                    if plugins.is_dir() {
-                        plugin_dirs.push(plugins);
-                    }
-                    if components.is_dir() {
-                        component_dirs.push(components);
-                    }
-                }
-            }
+        if self.fan_curves.is_empty() {
+            self.fan_curves = default_fan_curves();
         }
-
-        if let Some(docs) = dirs::document_dir() {
-            let user_plugins = docs.join("WhirlwindFX").join("Plugins");
-            let user_components = docs.join("WhirlwindFX").join("Components");
-            if user_plugins.is_dir() {
-                plugin_dirs.push(user_plugins);
-            }
-            if user_components.is_dir() {
-                component_dirs.push(user_components);
-            }
-        }
-
-        (plugin_dirs, component_dirs)
     }
 }
 
@@ -157,27 +142,20 @@ mod tests {
 
     #[test]
     fn config_round_trips_toml() {
-        let dir = std::env::temp_dir().join(format!("rrgb_cfg_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rrgb_cfg_v2_test_{}", std::process::id()));
         let path = dir.join("config.toml");
 
         let mut cfg = AppConfig::default();
         cfg.target_fps = 45;
         cfg.brightness = 0.75;
-        cfg.plugin_dirs.push(PathBuf::from(r"C:\Plugins"));
-        cfg.placements.insert(
-            "dev1".into(),
-            LayoutPlacement {
-                x: 42.5,
-                y: 88.0,
-                scale: 6.0,
-                rotation_deg: 15.0,
-                enabled: true,
-            },
-        );
-        cfg.device_params
-            .entry("dev1".into())
-            .or_default()
-            .insert("LightingMode".into(), ParamValue::String("Forced".into()));
+        cfg.fan_modes
+            .insert("gpu:0:fan0".into(), FanControlMode::Fixed { duty_pct: 60.0 });
+        cfg.wled_hosts.push(WledHostConfig {
+            name: "Desk Strip".into(),
+            host: "192.168.1.50".into(),
+            port: 21324,
+            led_count: 60,
+        });
 
         cfg.save_to(&path).unwrap();
         let loaded = AppConfig::load_or_default(&path).unwrap();

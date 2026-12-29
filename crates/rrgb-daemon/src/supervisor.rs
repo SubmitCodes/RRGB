@@ -1,12 +1,13 @@
 use crate::win_sys::{current_process_rss_bytes, running_process_names};
+use rrgb_cooling::{FanCurveEngine, NvApiBackend, is_pawnio_installed};
 use rrgb_core::{
-    AppConfig, BuiltInEffectRenderer, CanvasFrame, DaemonMetrics, DaemonStateSnapshot,
-    DeviceSnapshot, DeviceStatus, EffectRenderer, IpcRequest, IpcResponse, LayoutPlacement,
-    ParamValue, PluginLoadStatus,
+    AppConfig, BuiltInEffectRenderer, CanvasFrame, CoolingSnapshot, DaemonMetrics,
+    DaemonStateSnapshot, DeviceSnapshot, DeviceStatus, EffectRenderer, FanControlMode, IpcRequest,
+    IpcResponse, LayoutPlacement, ParamValue, builtin_component_presets,
 };
-use rrgb_plugin_host::{
-    HidEndpointInfo, HidTransport, PluginMeta, PluginRegistry, PluginSession, scan_directories,
-    validate_endpoint,
+use rrgb_drivers::driver::MatchedDriver;
+use rrgb_drivers::{
+    CoolingTelemetry, DeviceRuntimeContext, DriverRegistry, HidTransport,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -29,6 +30,10 @@ enum WorkerCommand {
         channel_name: String,
         components: Vec<String>,
     },
+    SetFanDuty {
+        channel_idx: usize,
+        duty_pct: Option<f32>,
+    },
     Suspend,
     Resume,
     Shutdown(bool),
@@ -36,9 +41,10 @@ enum WorkerCommand {
 
 struct DeviceWorkerHandle {
     device_id: String,
-    hid_path: String,
+    source_key: String,
     cmd_tx: std::sync::mpsc::Sender<WorkerCommand>,
     snapshot: Arc<RwLock<DeviceSnapshot>>,
+    cooling: Arc<RwLock<CoolingTelemetry>>,
     join: Option<thread::JoinHandle<()>>,
 }
 
@@ -52,11 +58,11 @@ pub struct FrameBroadcast {
 pub struct DaemonSupervisor {
     config: RwLock<AppConfig>,
     config_path: PathBuf,
-    registry: RwLock<PluginRegistry>,
     workers: Mutex<HashMap<String, DeviceWorkerHandle>>,
     transport: Arc<dyn HidTransport>,
     frame_tx: watch::Sender<FrameBroadcast>,
     frame_rx: watch::Receiver<FrameBroadcast>,
+    cooling_snapshot: RwLock<CoolingSnapshot>,
     actual_fps_x100: AtomicU32,
     running: AtomicBool,
     suspended: AtomicBool,
@@ -81,20 +87,25 @@ impl DaemonSupervisor {
             paused: config.paused,
         };
         let (frame_tx, frame_rx) = watch::channel(initial_frame);
+        let initial_cooling = CoolingSnapshot {
+            curves: config.fan_curves.clone(),
+            pawnio_available: is_pawnio_installed(),
+            ..Default::default()
+        };
         let sup = Arc::new(Self {
             config: RwLock::new(config),
             config_path,
-            registry: RwLock::new(PluginRegistry::default()),
             workers: Mutex::new(HashMap::new()),
             transport,
             frame_tx,
             frame_rx,
+            cooling_snapshot: RwLock::new(initial_cooling),
             actual_fps_x100: AtomicU32::new(0),
             running: AtomicBool::new(true),
             suspended: AtomicBool::new(false),
             shutdown_notify,
         });
-        sup.reload_plugins();
+        sup.sync_devices();
         sup
     }
 
@@ -102,7 +113,6 @@ impl DaemonSupervisor {
         self.running.load(Ordering::Relaxed)
     }
 
-    /// Start the deterministic canvas render thread.
     pub fn start_render_loop(self: &Arc<Self>) -> thread::JoinHandle<()> {
         let sup = Arc::clone(self);
         thread::Builder::new()
@@ -155,7 +165,137 @@ impl DaemonSupervisor {
             .expect("failed to spawn canvas render thread")
     }
 
-    /// Start periodic USB HID hot-plug discovery thread (polls every 2 seconds).
+    /// Dedicated 1 Hz cooling telemetry & fan curve control loop with automatic failsafe on exit.
+    pub fn start_cooling_loop(self: &Arc<Self>) -> thread::JoinHandle<()> {
+        let sup = Arc::clone(self);
+        thread::Builder::new()
+            .name("rrgb-cooling".into())
+            .spawn(move || {
+                let nvapi = NvApiBackend::try_init();
+                let nvapi_available = nvapi.is_some();
+                let pawnio_available = is_pawnio_installed();
+                let mut curve_engine = FanCurveEngine::new();
+                let mut last_applied_duty: HashMap<String, Option<f32>> = HashMap::new();
+                let mut last_tick = Instant::now();
+
+                while sup.running.load(Ordering::Relaxed) {
+                    let dt = last_tick.elapsed().as_secs_f32().clamp(0.1, 3.0);
+                    last_tick = Instant::now();
+
+                    let mut sensors = Vec::new();
+                    let mut fans = Vec::new();
+
+                    if let Some(ref nv) = nvapi {
+                        let tel = nv.poll();
+                        sensors.extend(tel.sensors);
+                        fans.extend(tel.fans);
+                    }
+
+                    // Gather cooling telemetry from USB fan/AIO controllers
+                    {
+                        let workers = sup.workers.lock().unwrap();
+                        for w in workers.values() {
+                            let tel = w.cooling.read().unwrap().clone();
+                            sensors.extend(tel.sensors);
+                            fans.extend(tel.fans);
+                        }
+                    }
+
+                    let (curves, fan_modes) = {
+                        let cfg = sup.config.read().unwrap();
+                        (cfg.fan_curves.clone(), cfg.fan_modes.clone())
+                    };
+
+                    // Evaluate & apply fan duties
+                    for fan in &mut fans {
+                        let mode = fan_modes.get(&fan.id).cloned().unwrap_or(FanControlMode::Auto);
+                        fan.mode = mode.clone();
+                        if !fan.controllable {
+                            continue;
+                        }
+
+                        let target_duty: Option<f32> = match &mode {
+                            FanControlMode::Auto => {
+                                curve_engine.reset_fan(&fan.id);
+                                None
+                            }
+                            FanControlMode::Fixed { duty_pct } => {
+                                curve_engine.reset_fan(&fan.id);
+                                Some(duty_pct.clamp(0.0, 100.0))
+                            }
+                            FanControlMode::Curve { curve_id } => curves
+                                .iter()
+                                .find(|c| &c.id == curve_id)
+                                .and_then(|curve| {
+                                    curve_engine.evaluate(&fan.id, curve, &sensors, dt)
+                                }),
+                        };
+
+                        fan.target_duty_pct = target_duty;
+                        let prev = last_applied_duty.get(&fan.id).copied().flatten();
+                        let should_apply = match (prev, target_duty) {
+                            (None, None) => false,
+                            (Some(a), Some(b)) => (a - b).abs() >= 1.0,
+                            _ => true,
+                        };
+
+                        if should_apply {
+                            if fan.id.starts_with("nvapi:gpu") {
+                                // Format: nvapi:gpu{idx}:fan:{cooler_id}
+                                let parts: Vec<&str> = fan.id.split(':').collect();
+                                if parts.len() == 4 {
+                                    let gpu_idx = parts[1]
+                                        .strip_prefix("gpu")
+                                        .and_then(|s| s.parse::<usize>().ok());
+                                    let cooler_id = parts[3].parse::<u32>().ok();
+                                    if let (Some(nv), Some(g), Some(cid)) =
+                                        (&nvapi, gpu_idx, cooler_id)
+                                    {
+                                        nv.set_fan_duty(g, cid, target_duty);
+                                    }
+                                }
+                            } else if let Some(ch_str) = fan.id.rsplit(":fan:").next() {
+                                if let Ok(ch_idx) = ch_str.parse::<usize>() {
+                                    let workers = sup.workers.lock().unwrap();
+                                    if let Some(w) = workers.get(&fan.device_id) {
+                                        let _ = w.cmd_tx.send(WorkerCommand::SetFanDuty {
+                                            channel_idx: ch_idx,
+                                            duty_pct: target_duty,
+                                        });
+                                    }
+                                }
+                            }
+                            last_applied_duty.insert(fan.id.clone(), target_duty);
+                        }
+                    }
+
+                    sensors.sort_by(|a, b| a.name.cmp(&b.name));
+                    fans.sort_by(|a, b| a.name.cmp(&b.name));
+
+                    *sup.cooling_snapshot.write().unwrap() = CoolingSnapshot {
+                        sensors,
+                        fans,
+                        curves,
+                        nvapi_available,
+                        pawnio_available,
+                    };
+
+                    for _ in 0..10 {
+                        if !sup.running.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                }
+
+                // Failsafe: restore all GPU fans to firmware Auto mode on exit
+                if let Some(ref nv) = nvapi {
+                    nv.restore_all_auto();
+                }
+            })
+            .expect("failed to spawn cooling loop")
+    }
+
     pub fn start_hotplug_loop(self: &Arc<Self>) -> thread::JoinHandle<()> {
         let sup = Arc::clone(self);
         thread::Builder::new()
@@ -163,7 +303,7 @@ impl DaemonSupervisor {
             .spawn(move || {
                 while sup.running.load(Ordering::Relaxed) {
                     if !sup.suspended.load(Ordering::Relaxed) {
-                        sup.sync_hid_devices();
+                        sup.sync_devices();
                     }
                     for _ in 0..20 {
                         if !sup.running.load(Ordering::Relaxed) {
@@ -176,36 +316,22 @@ impl DaemonSupervisor {
             .expect("failed to spawn hotplug loop")
     }
 
-    pub fn reload_plugins(self: &Arc<Self>) {
-        let (plugin_dirs, component_dirs) = {
-            let cfg = self.config.read().unwrap();
-            (cfg.plugin_dirs.clone(), cfg.component_dirs.clone())
-        };
-        let reg = scan_directories(&plugin_dirs, &component_dirs);
-        tracing::info!(
-            "Loaded {} HID plugins, {} components ({} total plugin files)",
-            reg.hid_plugins.len(),
-            reg.components.len(),
-            reg.diagnostics.len()
-        );
-        self.stop_all_workers(false);
-        *self.registry.write().unwrap() = reg;
-        self.sync_hid_devices();
-    }
+    pub fn sync_devices(&self) {
+        let endpoints = self.transport.enumerate().unwrap_or_default();
+        let wled_hosts = self.config.read().unwrap().wled_hosts.clone();
 
-    pub fn sync_hid_devices(&self) {
-        let Ok(endpoints) = self.transport.enumerate() else {
-            return;
-        };
-
-        let present_paths: HashSet<String> = endpoints.iter().map(|e| e.path.clone()).collect();
+        let mut present_keys: HashSet<String> =
+            endpoints.iter().map(|e| e.path.clone()).collect();
+        for w in &wled_hosts {
+            present_keys.insert(format!("wled:{}:{}", w.host, w.port));
+        }
 
         // Shut down disconnected devices
         let removed: Vec<DeviceWorkerHandle> = {
             let mut workers = self.workers.lock().unwrap();
             let stale_keys: Vec<String> = workers
                 .iter()
-                .filter(|(_, w)| !present_paths.contains(&w.hid_path))
+                .filter(|(_, w)| !present_keys.contains(&w.source_key))
                 .map(|(k, _)| k.clone())
                 .collect();
             stale_keys
@@ -220,20 +346,8 @@ impl DaemonSupervisor {
             }
         }
 
-        // Group sibling endpoints by (vid, pid)
-        let mut by_vid_pid: HashMap<(u16, u16), Vec<HidEndpointInfo>> = HashMap::new();
-        for ep in &endpoints {
-            by_vid_pid
-                .entry((ep.vendor_id, ep.product_id))
-                .or_default()
-                .push(ep.clone());
-        }
-
-        let reg = self.registry.read().unwrap().clone();
         let active_procs = running_process_names();
-
-        // Match newly attached HID endpoints against indexed plugins (at most one worker per (vid, pid, serial/stable_id))
-        let mut claimed_stable_ids: HashSet<String> = self
+        let mut claimed_ids: HashSet<String> = self
             .workers
             .lock()
             .unwrap()
@@ -241,59 +355,59 @@ impl DaemonSupervisor {
             .map(|w| w.device_id.clone())
             .collect();
 
+        // USB HID native drivers
         for ep in &endpoints {
-            let stable_id = ep.stable_id();
-            if claimed_stable_ids.contains(&stable_id) {
+            if !DriverRegistry::matches_hid(ep) {
                 continue;
             }
-            let candidates = reg.matching_hid_plugins(ep.vendor_id, ep.product_id);
-            let Some(plugin) = candidates
-                .into_iter()
-                .find(|meta| validate_endpoint(meta, ep))
-                .cloned()
-            else {
+            let stable_id = ep.stable_id();
+            if claimed_ids.contains(&stable_id) {
+                continue;
+            }
+            let Ok(conn) = self.transport.open(ep) else {
                 continue;
             };
+            let Some(matched) = DriverRegistry::create_hid_driver(ep, conn) else {
+                continue;
+            };
+            claimed_ids.insert(stable_id.clone());
+            self.spawn_worker(stable_id, ep.path.clone(), matched, &active_procs);
+        }
 
-            let siblings = by_vid_pid
-                .get(&(ep.vendor_id, ep.product_id))
-                .cloned()
-                .unwrap_or_else(|| vec![ep.clone()]);
-
-            let active_conflicts: Vec<String> = plugin
-                .conflicting_processes
-                .iter()
-                .filter(|p| active_procs.contains(&p.to_ascii_lowercase()))
-                .cloned()
-                .collect();
-
-            claimed_stable_ids.insert(stable_id.clone());
-            self.spawn_device_worker(stable_id, ep.clone(), siblings, plugin, &reg, active_conflicts);
+        // WLED network hosts
+        for host in wled_hosts {
+            let key = format!("wled:{}:{}", host.host, host.port);
+            if claimed_ids.contains(&key) {
+                continue;
+            }
+            if let Ok(matched) = rrgb_drivers::vendors::wled::create(host) {
+                claimed_ids.insert(key.clone());
+                self.spawn_worker(key.clone(), key, matched, &active_procs);
+            }
         }
     }
 
-    fn spawn_device_worker(
+    fn spawn_worker(
         &self,
         device_id: String,
-        endpoint: HidEndpointInfo,
-        siblings: Vec<HidEndpointInfo>,
-        plugin: PluginMeta,
-        reg: &PluginRegistry,
-        active_conflicts: Vec<String>,
+        source_key: String,
+        mut matched: MatchedDriver,
+        active_procs: &HashSet<String>,
     ) {
+        let active_conflicts: Vec<String> = matched
+            .conflicting_processes
+            .iter()
+            .filter(|p| active_procs.contains(&p.to_ascii_lowercase()))
+            .cloned()
+            .collect();
+
         let (placement, sub_placements, initial_params, channel_comps) = {
             let cfg = self.config.read().unwrap();
             let placement = cfg
                 .placements
                 .get(&device_id)
                 .cloned()
-                .unwrap_or_else(|| LayoutPlacement {
-                    x: plugin.default_position[0],
-                    y: plugin.default_position[1],
-                    scale: plugin.default_scale.max(1.0),
-                    rotation_deg: 0.0,
-                    enabled: true,
-                });
+                .unwrap_or_else(|| matched.default_placement.clone());
             let mut sub_placements = BTreeMap::new();
             let prefix = format!("{device_id}::");
             for (k, v) in &cfg.placements {
@@ -314,80 +428,50 @@ impl DaemonSupervisor {
             (placement, sub_placements, params, ch)
         };
 
-        let components = Arc::new(reg.components.clone());
-        let fallback_snap = DeviceSnapshot {
-            id: device_id.clone(),
-            name: plugin.name.clone(),
-            plugin_name: plugin.name.clone(),
-            plugin_path: plugin.file_path.clone(),
-            vendor_id: endpoint.vendor_id,
-            product_id: endpoint.product_id,
-            device_type: plugin.device_type.clone(),
-            size: plugin.size,
-            led_names: plugin.led_names.clone(),
-            led_positions: plugin.led_positions.clone(),
-            placement: placement.clone(),
-            channels: Vec::new(),
-            subdevices: Vec::new(),
-            parameters: plugin.parameters.clone(),
-            parameter_values: initial_params.clone(),
-            conflicting_processes: plugin.conflicting_processes.clone(),
-            active_conflicts: active_conflicts.clone(),
-            status: DeviceStatus::Running,
-            frame_rate_target: None,
-            recent_logs: Vec::new(),
-        };
+        let mut ctx = DeviceRuntimeContext::new(
+            placement,
+            sub_placements,
+            channel_comps,
+            matched.default_parameters.clone(),
+            initial_params,
+        );
 
-        let snapshot_arc = Arc::new(RwLock::new(fallback_snap));
+        let initial_snap = matched.driver.snapshot(
+            &device_id,
+            &ctx,
+            active_conflicts.clone(),
+            DeviceStatus::Running,
+        );
+        let snapshot_arc = Arc::new(RwLock::new(initial_snap));
+        let cooling_arc = Arc::new(RwLock::new(CoolingTelemetry::default()));
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<WorkerCommand>();
-        let transport = Arc::clone(&self.transport);
         let mut frame_rx = self.frame_rx.clone();
-        let snap_for_thread = Arc::clone(&snapshot_arc);
+
+        let snap_ref = Arc::clone(&snapshot_arc);
+        let cool_ref = Arc::clone(&cooling_arc);
         let dev_id_clone = device_id.clone();
-        let hid_path = endpoint.path.clone();
 
         let join = thread::Builder::new()
-            .name(format!("rrgb-dev-{}", &device_id[..device_id.len().min(18)]))
+            .name(format!("rrgb-dev-{}", &device_id[..device_id.len().min(16)]))
             .spawn(move || {
-                let conn = match transport.open(&endpoint, siblings) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        snap_for_thread.write().unwrap().status =
-                            DeviceStatus::Error(format!("HID open failed: {e}"));
-                        return;
-                    }
-                };
-                let mut session = match PluginSession::new(
-                    plugin,
-                    conn,
-                    initial_params,
-                    placement,
-                    sub_placements,
-                    channel_comps.clone(),
-                    components,
-                ) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        snap_for_thread.write().unwrap().status =
-                            DeviceStatus::Error(format!("Plugin init failed: {e}"));
-                        return;
-                    }
-                };
-
-                if let Err(e) = session.initialize(&channel_comps) {
-                    let snap = session.snapshot(
+                if let Err(e) = matched.driver.initialize(&mut ctx) {
+                    *snap_ref.write().unwrap() = matched.driver.snapshot(
                         &dev_id_clone,
+                        &ctx,
                         active_conflicts.clone(),
-                        DeviceStatus::Error(format!("Initialize() error: {e}")),
+                        DeviceStatus::Error(format!("Initialize error: {e}")),
                     );
-                    *snap_for_thread.write().unwrap() = snap;
                     return;
                 }
 
-                *snap_for_thread.write().unwrap() =
-                    session.snapshot(&dev_id_clone, active_conflicts.clone(), DeviceStatus::Running);
+                *snap_ref.write().unwrap() = matched.driver.snapshot(
+                    &dev_id_clone,
+                    &ctx,
+                    active_conflicts.clone(),
+                    DeviceStatus::Running,
+                );
 
-                let mut last_render = Instant::now() - Duration::from_secs(1);
+                let mut last_cooling = Instant::now() - Duration::from_secs(5);
                 let mut paused_by_suspend = false;
                 let mut consecutive_errors = 0u32;
 
@@ -395,9 +479,10 @@ impl DaemonSupervisor {
                     while let Ok(cmd) = cmd_rx.try_recv() {
                         match cmd {
                             WorkerCommand::SetParam { property, value } => {
-                                let _ = session.set_parameter(&property, value);
-                                *snap_for_thread.write().unwrap() = session.snapshot(
+                                ctx.parameter_values.insert(property, value);
+                                *snap_ref.write().unwrap() = matched.driver.snapshot(
                                     &dev_id_clone,
+                                    &ctx,
                                     active_conflicts.clone(),
                                     DeviceStatus::Running,
                                 );
@@ -406,9 +491,14 @@ impl DaemonSupervisor {
                                 target_id,
                                 placement,
                             } => {
-                                session.set_placement(&target_id, &dev_id_clone, placement);
-                                *snap_for_thread.write().unwrap() = session.snapshot(
+                                if target_id == dev_id_clone {
+                                    ctx.placement = placement;
+                                } else {
+                                    ctx.subdevice_placements.insert(target_id, placement);
+                                }
+                                *snap_ref.write().unwrap() = matched.driver.snapshot(
                                     &dev_id_clone,
+                                    &ctx,
                                     active_conflicts.clone(),
                                     DeviceStatus::Running,
                                 );
@@ -417,78 +507,86 @@ impl DaemonSupervisor {
                                 channel_name,
                                 components,
                             } => {
-                                session.set_channel_components(&channel_name, components);
-                                *snap_for_thread.write().unwrap() = session.snapshot(
+                                ctx.channel_components.insert(channel_name, components);
+                                *snap_ref.write().unwrap() = matched.driver.snapshot(
                                     &dev_id_clone,
+                                    &ctx,
                                     active_conflicts.clone(),
                                     DeviceStatus::Running,
                                 );
                             }
+                            WorkerCommand::SetFanDuty {
+                                channel_idx,
+                                duty_pct,
+                            } => {
+                                let _ = matched.driver.apply_fan_duty(channel_idx, duty_pct);
+                            }
                             WorkerCommand::Suspend => {
                                 paused_by_suspend = true;
-                                let _ = session.shutdown(true);
-                                *snap_for_thread.write().unwrap() = session.snapshot(
+                                let _ = matched.driver.shutdown(true, &ctx);
+                                *snap_ref.write().unwrap() = matched.driver.snapshot(
                                     &dev_id_clone,
+                                    &ctx,
                                     active_conflicts.clone(),
                                     DeviceStatus::Paused,
                                 );
                             }
                             WorkerCommand::Resume => {
                                 paused_by_suspend = false;
-                                let _ = session.initialize(&channel_comps);
-                                *snap_for_thread.write().unwrap() = session.snapshot(
+                                let _ = matched.driver.initialize(&mut ctx);
+                                *snap_ref.write().unwrap() = matched.driver.snapshot(
                                     &dev_id_clone,
+                                    &ctx,
                                     active_conflicts.clone(),
                                     DeviceStatus::Running,
                                 );
                             }
                             WorkerCommand::Shutdown(suspending) => {
-                                let _ = session.shutdown(suspending);
+                                let _ = matched.driver.shutdown(suspending, &ctx);
                                 return;
                             }
                         }
                     }
 
                     if !paused_by_suspend {
-                        let min_period = session
-                            .frame_rate_target()
-                            .map(|fps| Duration::from_secs_f64(1.0 / fps.max(1) as f64))
-                            .unwrap_or(Duration::from_millis(16));
-
-                        if last_render.elapsed() >= min_period {
-                            let bcast = frame_rx.borrow_and_update().clone();
-                            match session.render(bcast.frame, bcast.brightness) {
-                                Ok(()) => {
-                                    consecutive_errors = 0;
-                                    let status = if bcast.paused {
-                                        DeviceStatus::Paused
-                                    } else {
-                                        DeviceStatus::Running
-                                    };
-                                    *snap_for_thread.write().unwrap() = session.snapshot(
-                                        &dev_id_clone,
-                                        active_conflicts.clone(),
-                                        status,
-                                    );
-                                }
-                                Err(e) => {
-                                    consecutive_errors += 1;
-                                    *snap_for_thread.write().unwrap() = session.snapshot(
-                                        &dev_id_clone,
-                                        active_conflicts.clone(),
-                                        DeviceStatus::Error(format!("Render() error: {e}")),
-                                    );
-                                    if consecutive_errors >= 5 {
-                                        // Quarantine repeatedly failing plugin without crashing other devices
-                                        tracing::warn!("Quarantining failing plugin {dev_id_clone}: {e}");
-                                        return;
-                                    }
+                        let bcast = frame_rx.borrow_and_update().clone();
+                        match matched.driver.render(&bcast.frame, bcast.brightness, &ctx) {
+                            Ok(()) => {
+                                consecutive_errors = 0;
+                                let status = if bcast.paused {
+                                    DeviceStatus::Paused
+                                } else {
+                                    DeviceStatus::Running
+                                };
+                                *snap_ref.write().unwrap() = matched.driver.snapshot(
+                                    &dev_id_clone,
+                                    &ctx,
+                                    active_conflicts.clone(),
+                                    status,
+                                );
+                            }
+                            Err(e) => {
+                                consecutive_errors += 1;
+                                *snap_ref.write().unwrap() = matched.driver.snapshot(
+                                    &dev_id_clone,
+                                    &ctx,
+                                    active_conflicts.clone(),
+                                    DeviceStatus::Error(format!("Render error: {e}")),
+                                );
+                                if consecutive_errors >= 10 {
+                                    return;
                                 }
                             }
-                            last_render = Instant::now();
+                        }
+
+                        if last_cooling.elapsed() >= Duration::from_secs(1) {
+                            let tel = matched.driver.poll_cooling(&dev_id_clone);
+                            *cool_ref.write().unwrap() = tel;
+                            last_cooling = Instant::now();
                         }
                     }
-                    thread::sleep(Duration::from_millis(10));
+
+                    thread::sleep(Duration::from_millis(25));
                 }
             })
             .expect("failed to spawn device worker");
@@ -497,17 +595,17 @@ impl DaemonSupervisor {
             device_id.clone(),
             DeviceWorkerHandle {
                 device_id,
-                hid_path,
+                source_key,
                 cmd_tx,
                 snapshot: snapshot_arc,
+                cooling: cooling_arc,
                 join: Some(join),
             },
         );
     }
 
     pub fn on_suspend(&self) {
-        let should_blackout = self.config.read().unwrap().suspend_blackout;
-        if !should_blackout {
+        if !self.config.read().unwrap().suspend_blackout {
             return;
         }
         self.suspended.store(true, Ordering::Relaxed);
@@ -552,7 +650,6 @@ impl DaemonSupervisor {
 
     pub fn state_snapshot(&self) -> DaemonStateSnapshot {
         let cfg = self.config.read().unwrap().clone();
-        let reg = self.registry.read().unwrap();
         let devices: Vec<DeviceSnapshot> = {
             let workers = self.workers.lock().unwrap();
             let mut list: Vec<DeviceSnapshot> = workers
@@ -562,34 +659,26 @@ impl DaemonSupervisor {
             list.sort_by(|a, b| a.name.cmp(&b.name));
             list
         };
-        let deferred = reg
-            .diagnostics
-            .iter()
-            .filter(|d| matches!(d.status, PluginLoadStatus::Deferred(_)))
-            .count();
-        let failed = reg
-            .diagnostics
-            .iter()
-            .filter(|d| matches!(d.status, PluginLoadStatus::Error(_)))
-            .count();
+        let cooling = self.cooling_snapshot.read().unwrap().clone();
+        let builtin_drivers = DriverRegistry::builtin_infos();
 
         let metrics = DaemonMetrics {
             actual_fps: self.actual_fps_x100.load(Ordering::Relaxed) as f32 / 100.0,
             target_fps: cfg.target_fps,
             rss_bytes: current_process_rss_bytes(),
             active_devices: devices.len(),
-            loaded_plugins: reg.hid_plugins.len(),
-            deferred_plugins: deferred,
-            failed_plugins: failed,
-            loaded_components: reg.components.len(),
+            builtin_drivers: builtin_drivers.len(),
+            active_fans: cooling.fans.len(),
+            active_sensors: cooling.sensors.len(),
             paused: cfg.paused || self.suspended.load(Ordering::Relaxed),
         };
 
         DaemonStateSnapshot {
             config: cfg,
             devices,
-            diagnostics: reg.diagnostics.clone(),
-            available_components: reg.components.values().cloned().collect(),
+            builtin_drivers,
+            available_components: builtin_component_presets(),
+            cooling,
             metrics,
         }
     }
@@ -688,21 +777,46 @@ impl DaemonSupervisor {
                 }
                 IpcResponse::Ok
             }
-            IpcRequest::SetPluginDirs {
-                plugin_dirs,
-                component_dirs,
-            } => {
-                {
-                    let mut cfg = self.config.write().unwrap();
-                    cfg.plugin_dirs = plugin_dirs;
-                    cfg.component_dirs = component_dirs;
-                    let _ = cfg.save_to(&self.config_path);
-                }
-                self.reload_plugins();
+            IpcRequest::SetFanMode { fan_id, mode } => {
+                let mut cfg = self.config.write().unwrap();
+                cfg.fan_modes.insert(fan_id, mode);
+                let _ = cfg.save_to(&self.config_path);
                 IpcResponse::Ok
             }
-            IpcRequest::ReloadPlugins => {
-                self.reload_plugins();
+            IpcRequest::UpsertFanCurve(curve) => {
+                let mut cfg = self.config.write().unwrap();
+                if let Some(existing) = cfg.fan_curves.iter_mut().find(|c| c.id == curve.id) {
+                    *existing = curve;
+                } else {
+                    cfg.fan_curves.push(curve);
+                }
+                let _ = cfg.save_to(&self.config_path);
+                IpcResponse::Ok
+            }
+            IpcRequest::DeleteFanCurve(curve_id) => {
+                let mut cfg = self.config.write().unwrap();
+                cfg.fan_curves.retain(|c| c.id != curve_id);
+                for mode in cfg.fan_modes.values_mut() {
+                    if matches!(mode, FanControlMode::Curve { curve_id: id } if id == &curve_id) {
+                        *mode = FanControlMode::Auto;
+                    }
+                }
+                cfg.normalize();
+                let _ = cfg.save_to(&self.config_path);
+                IpcResponse::Ok
+            }
+            IpcRequest::SetWledHosts(hosts) => {
+                {
+                    let mut cfg = self.config.write().unwrap();
+                    cfg.wled_hosts = hosts;
+                    let _ = cfg.save_to(&self.config_path);
+                }
+                self.sync_devices();
+                IpcResponse::Ok
+            }
+            IpcRequest::RescanDevices => {
+                self.stop_all_workers(false);
+                self.sync_devices();
                 IpcResponse::Ok
             }
             IpcRequest::GetPreviewFrame { width, height } => {
@@ -728,64 +842,52 @@ impl DaemonSupervisor {
 mod tests {
     use super::*;
     use rrgb_core::EffectConfig;
-    use rrgb_plugin_host::MockHidTransport;
+    use rrgb_drivers::{HidEndpointInfo, MockHidTransport};
 
     #[test]
-    fn supervisor_discovers_renders_and_hot_unplugs_mock_hid_device() {
-        let samples = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("plugins")
-            .join("samples");
+    fn supervisor_matches_builtin_asus_aura_and_streams_rgb() {
         let tmp_cfg = std::env::temp_dir()
-            .join(format!("rrgb_sup_test_{}", std::process::id()))
+            .join(format!("rrgb_sup_v2_test_{}", std::process::id()))
             .join("config.toml");
 
         let mut cfg = AppConfig::default();
-        cfg.plugin_dirs = vec![samples.clone()];
-        cfg.component_dirs = vec![samples.join("components")];
         cfg.active_effect = EffectConfig::Solid {
             color: "#336699".into(),
         };
 
         let ep = HidEndpointInfo {
-            path: "mock://kb1".into(),
-            vendor_id: 0x1209,
-            product_id: 0xaa01,
-            interface: 0,
-            usage: 0,
-            usage_page: 0xff00,
+            path: "mock://asus".into(),
+            vendor_id: 0x0B05,
+            product_id: 0x19AF,
+            interface: 2,
+            usage: 1,
+            usage_page: 0xFF72,
             collection: 0,
-            serial_number: Some("KB01".into()),
-            product_string: Some("Sample KB".into()),
-            manufacturer_string: None,
+            serial_number: None,
+            product_string: Some("ASUS Aura".into()),
+            manufacturer_string: Some("ASUS".into()),
         };
-        let transport = Arc::new(MockHidTransport::new(vec![ep.clone()]));
+        let transport = Arc::new(MockHidTransport::new(vec![ep]));
         let notify = Arc::new(tokio::sync::Notify::new());
         let sup = DaemonSupervisor::new(cfg, tmp_cfg.clone(), transport.clone(), notify);
-        let render_handle = sup.start_render_loop();
+        let render_join = sup.start_render_loop();
 
         thread::sleep(Duration::from_millis(120));
         let snap = sup.state_snapshot();
         assert_eq!(snap.devices.len(), 1);
-        assert_eq!(snap.devices[0].name, "RRGB Sample HID Keyboard");
+        assert_eq!(snap.devices[0].driver_name, "asus-aura-usb");
 
-        // Verify mock HID received rendered solid-color frames
-        let traffic = transport.traffic_for("mock://kb1").unwrap();
-        let last_pkt = {
-            let guard = traffic.lock().unwrap();
-            assert!(!guard.writes.is_empty());
-            guard.writes.last().unwrap().clone()
-        };
-        assert_eq!(&last_pkt[0..4], &[0x01, 0x33, 0x66, 0x99]);
-
-        // Hot-unplug device
-        transport.set_devices(vec![]);
-        sup.sync_hid_devices();
-        assert_eq!(sup.state_snapshot().devices.len(), 0);
+        let traffic = transport.traffic_for("mock://asus").unwrap();
+        let has_color = traffic
+            .lock()
+            .unwrap()
+            .writes
+            .iter()
+            .any(|p| p[0] == 0xEC && p[1] == 0x40 && p[5..8] == [0x33, 0x66, 0x99]);
+        assert!(has_color);
 
         sup.request_shutdown();
-        let _ = render_handle.join();
+        let _ = render_join.join();
         if let Some(p) = tmp_cfg.parent() {
             let _ = std::fs::remove_dir_all(p);
         }

@@ -1,4 +1,5 @@
 /target/
+/graphify-out/cache/
 **/*.rs.bk
 *.pdb
 *.log

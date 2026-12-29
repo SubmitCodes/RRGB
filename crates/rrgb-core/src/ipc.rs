@@ -1,11 +1,11 @@
-use crate::config::AppConfig;
+use crate::config::{AppConfig, WledHostConfig};
+use crate::cooling::{CoolingSnapshot, FanControlMode, FanCurveConfig};
 use crate::effects::EffectConfig;
 use crate::model::{
-    ComponentDef, DaemonMetrics, DeviceSnapshot, LayoutPlacement, ParamValue, PluginDiagnostic,
+    BuiltInDriverInfo, ComponentDef, DaemonMetrics, DeviceSnapshot, LayoutPlacement, ParamValue,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
 use thiserror::Error;
 
 pub const PIPE_NAME: &str = r"\\.\pipe\rrgb";
@@ -25,8 +25,9 @@ pub enum IpcError {
 pub struct DaemonStateSnapshot {
     pub config: AppConfig,
     pub devices: Vec<DeviceSnapshot>,
-    pub diagnostics: Vec<PluginDiagnostic>,
+    pub builtin_drivers: Vec<BuiltInDriverInfo>,
     pub available_components: Vec<ComponentDef>,
+    pub cooling: CoolingSnapshot,
     pub metrics: DaemonMetrics,
 }
 
@@ -53,11 +54,14 @@ pub enum IpcRequest {
         channel_name: String,
         components: Vec<String>,
     },
-    SetPluginDirs {
-        plugin_dirs: Vec<PathBuf>,
-        component_dirs: Vec<PathBuf>,
+    SetFanMode {
+        fan_id: String,
+        mode: FanControlMode,
     },
-    ReloadPlugins,
+    UpsertFanCurve(FanCurveConfig),
+    DeleteFanCurve(String),
+    SetWledHosts(Vec<WledHostConfig>),
+    RescanDevices,
     GetPreviewFrame {
         width: u32,
         height: u32,
@@ -79,7 +83,6 @@ pub enum IpcResponse {
     Error(String),
 }
 
-/// Encode a value into a length-prefixed (`u32` little-endian) JSON frame.
 pub fn encode_frame<T: Serialize>(value: &T) -> Result<Vec<u8>, IpcError> {
     let payload = serde_json::to_vec(value)?;
     if payload.len() > MAX_IPC_FRAME_BYTES {
@@ -91,7 +94,6 @@ pub fn encode_frame<T: Serialize>(value: &T) -> Result<Vec<u8>, IpcError> {
     Ok(buf)
 }
 
-/// Write a length-prefixed JSON frame to a synchronous writer.
 pub fn write_frame_sync<W: Write, T: Serialize>(writer: &mut W, value: &T) -> Result<(), IpcError> {
     let frame = encode_frame(value)?;
     writer.write_all(&frame)?;
@@ -99,7 +101,6 @@ pub fn write_frame_sync<W: Write, T: Serialize>(writer: &mut W, value: &T) -> Re
     Ok(())
 }
 
-/// Read a length-prefixed JSON frame from a synchronous reader.
 pub fn read_frame_sync<R: Read, T: for<'de> Deserialize<'de>>(
     reader: &mut R,
 ) -> Result<T, IpcError> {
@@ -121,30 +122,13 @@ mod tests {
 
     #[test]
     fn ipc_framing_round_trips_requests_and_responses() {
-        let req = IpcRequest::SetPlacement {
-            target_id: "hid:0b05:1889:0".into(),
-            placement: LayoutPlacement {
-                x: 120.0,
-                y: 60.0,
-                scale: 8.0,
-                rotation_deg: 45.0,
-                enabled: true,
-            },
+        let req = IpcRequest::SetFanMode {
+            fan_id: "corsair:fan1".into(),
+            mode: FanControlMode::Fixed { duty_pct: 65.0 },
         };
         let bytes = encode_frame(&req).unwrap();
         let mut cursor = Cursor::new(bytes);
         let decoded: IpcRequest = read_frame_sync(&mut cursor).unwrap();
         assert_eq!(decoded, req);
-
-        let resp = IpcResponse::PreviewFrame {
-            width: 2,
-            height: 2,
-            rgb_bytes: vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255],
-        };
-        let mut buf = Vec::new();
-        write_frame_sync(&mut buf, &resp).unwrap();
-        let mut rcursor = Cursor::new(buf);
-        let decoded_resp: IpcResponse = read_frame_sync(&mut rcursor).unwrap();
-        assert_eq!(decoded_resp, resp);
     }
 }

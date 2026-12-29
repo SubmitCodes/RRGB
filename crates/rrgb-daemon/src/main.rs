@@ -8,7 +8,7 @@ mod win_sys;
 use crate::supervisor::DaemonSupervisor;
 use crate::win_sys::SingleInstanceGuard;
 use rrgb_core::{AppConfig, PIPE_NAME};
-use rrgb_plugin_host::RealHidTransport;
+use rrgb_drivers::RealHidTransport;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -39,6 +39,7 @@ fn main() -> anyhow::Result<()> {
     );
 
     let render_join = supervisor.start_render_loop();
+    let cooling_join = supervisor.start_cooling_loop();
     let hotplug_join = supervisor.start_hotplug_loop();
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -65,6 +66,7 @@ fn main() -> anyhow::Result<()> {
     supervisor.request_shutdown();
     let _ = rt.block_on(ipc_handle);
     let _ = render_join.join();
+    let _ = cooling_join.join();
     let _ = hotplug_join.join();
     Ok(())
 }

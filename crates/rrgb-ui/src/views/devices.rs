@@ -1,14 +1,11 @@
 use crate::client::DaemonClient;
 use egui::{Color32, RichText, Ui};
-use rrgb_core::{
-    DaemonStateSnapshot, DeviceStatus, IpcRequest, ParamValue, PluginLoadStatus, Rgb,
-};
+use rrgb_core::{DaemonStateSnapshot, DeviceStatus, IpcRequest, ParamValue, Rgb};
 
 #[derive(Default)]
 pub struct DevicesViewState {
     pub selected_device_id: Option<String>,
     pub selected_component_to_add: String,
-    pub show_diagnostics: bool,
 }
 
 pub fn show(
@@ -28,17 +25,25 @@ pub fn show(
     }
 
     ui.columns(2, |cols| {
-        // Left column: Device list + plugin diagnostics summary
-        cols[0].heading("Connected Devices");
+        // Left column: Connected hardware devices
+        cols[0].horizontal(|ui| {
+            ui.heading("Connected Devices");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Rescan").clicked() {
+                    let _ = client.request(&IpcRequest::RescanDevices);
+                    *needs_refresh = true;
+                }
+            });
+        });
         cols[0].add_space(6.0);
 
         if state.devices.is_empty() {
             cols[0].group(|ui| {
-                ui.label("No matched USB HID devices are active yet.");
+                ui.label("No supported RGB devices detected yet.");
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "Go to Settings -> Detect Local SignalRGB Folders (or add a custom plugin folder) and click Reload Plugins.",
+                        "Make sure conflicting OEM RGB suites (like iCUE, Armoury Crate, or SignalRGB) are closed, then click Rescan.",
                     )
                     .weak(),
                 );
@@ -46,14 +51,13 @@ pub fn show(
         } else {
             egui::ScrollArea::vertical()
                 .id_salt("devices_list")
-                .max_height(380.0)
                 .show(&mut cols[0], |ui| {
                     for dev in &state.devices {
                         let selected = view.selected_device_id.as_deref() == Some(&dev.id);
-                        let (status_label, status_color) = match &dev.status {
-                            DeviceStatus::Running => ("OK", Color32::from_rgb(80, 200, 120)),
-                            DeviceStatus::Paused => ("PAUSED", Color32::from_rgb(220, 180, 70)),
-                            DeviceStatus::Error(_) => ("ERR", Color32::from_rgb(235, 90, 90)),
+                        let status_label = match &dev.status {
+                            DeviceStatus::Running => "OK",
+                            DeviceStatus::Paused => "PAUSED",
+                            DeviceStatus::Error(_) => "ERR",
                         };
 
                         let resp = ui.selectable_label(
@@ -73,7 +77,6 @@ pub fn show(
                                 .small(),
                             );
                         }
-                        let _ = status_color;
                         if resp.clicked() {
                             view.selected_device_id = Some(dev.id.clone());
                         }
@@ -81,49 +84,7 @@ pub fn show(
                 });
         }
 
-        cols[0].add_space(12.0);
-        cols[0].separator();
-        cols[0].horizontal(|ui| {
-            ui.checkbox(&mut view.show_diagnostics, "Show Plugin Scan Diagnostics");
-            ui.label(
-                RichText::new(format!(
-                    "{} HID / {} deferred / {} errors",
-                    state.metrics.loaded_plugins,
-                    state.metrics.deferred_plugins,
-                    state.metrics.failed_plugins
-                ))
-                .weak()
-                .small(),
-            );
-        });
-
-        if view.show_diagnostics {
-            egui::ScrollArea::vertical()
-                .id_salt("plugin_diag_list")
-                .max_height(200.0)
-                .show(&mut cols[0], |ui| {
-                    for d in &state.diagnostics {
-                        let (tag, col) = match &d.status {
-                            PluginLoadStatus::Loaded => ("HID", Color32::from_rgb(90, 195, 130)),
-                            PluginLoadStatus::Deferred(_) => {
-                                ("DEFERRED", Color32::from_rgb(175, 175, 195))
-                            }
-                            PluginLoadStatus::Error(_) => ("ERR", Color32::from_rgb(235, 95, 95)),
-                        };
-                        let label = d
-                            .name
-                            .as_deref()
-                            .or_else(|| d.file_path.file_name().and_then(|n| n.to_str()))
-                            .unwrap_or("plugin");
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(tag).color(col).monospace().small());
-                            ui.label(label);
-                        });
-                    }
-                });
-        }
-
-        // Right column: Selected device inspector
+        // Right column: Device inspector
         cols[1].heading("Device Inspector");
         cols[1].add_space(6.0);
 
@@ -133,7 +94,10 @@ pub fn show(
             .and_then(|id| state.devices.iter().find(|d| d.id == id));
 
         let Some(dev) = selected_dev else {
-            cols[1].label(RichText::new("Select a device to inspect its parameters and channels.").weak());
+            cols[1].label(
+                RichText::new("Select a device to configure its channels and lighting parameters.")
+                    .weak(),
+            );
             return;
         };
 
@@ -144,12 +108,11 @@ pub fn show(
                     ui.label(RichText::new(&dev.name).strong().size(16.0));
                     ui.label(
                         RichText::new(format!(
-                            "Type: {} | VID:PID {:04X}:{:04X} | Grid {}x{} | {} LEDs",
-                            dev.device_type,
+                            "Driver: {} ({}) | VID:PID {:04X}:{:04X} | {} LEDs",
+                            dev.driver_name,
+                            dev.vendor,
                             dev.vendor_id,
                             dev.product_id,
-                            dev.size[0],
-                            dev.size[1],
                             dev.led_positions.len()
                         ))
                         .weak(),
@@ -168,10 +131,10 @@ pub fn show(
                     }
                 });
 
-                // Channels & Components assignment
+                // ARGB Channels & Built-in LED Presets
                 if !dev.channels.is_empty() {
                     ui.add_space(10.0);
-                    ui.label(RichText::new("ARGB Channels & Components").strong());
+                    ui.label(RichText::new("ARGB Channels & Connected LEDs").strong());
                     for ch in &dev.channels {
                         ui.group(|ui| {
                             ui.horizontal(|ui| {
@@ -199,42 +162,40 @@ pub fn show(
                                     }
                                 });
                             }
-                            if !state.available_components.is_empty() {
-                                ui.horizontal(|ui| {
-                                    egui::ComboBox::from_id_salt(format!("comp_add_{}", ch.name))
-                                        .selected_text(&view.selected_component_to_add)
-                                        .show_ui(ui, |ui| {
-                                            for c in &state.available_components {
-                                                let lbl = c.label().to_string();
-                                                ui.selectable_value(
-                                                    &mut view.selected_component_to_add,
-                                                    lbl.clone(),
-                                                    format!("{} ({} LEDs)", lbl, c.led_count),
-                                                );
-                                            }
-                                        });
-                                    if ui.button("Add Component").clicked()
-                                        && !view.selected_component_to_add.is_empty()
-                                    {
-                                        let mut next = ch.assigned_components.clone();
-                                        next.push(view.selected_component_to_add.clone());
-                                        let _ = client.request(&IpcRequest::SetChannelComponents {
-                                            device_id: dev.id.clone(),
-                                            channel_name: ch.name.clone(),
-                                            components: next,
-                                        });
-                                        *needs_refresh = true;
-                                    }
-                                });
-                            }
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt(format!("comp_add_{}", ch.name))
+                                    .selected_text(&view.selected_component_to_add)
+                                    .show_ui(ui, |ui| {
+                                        for c in &state.available_components {
+                                            let lbl = c.label().to_string();
+                                            ui.selectable_value(
+                                                &mut view.selected_component_to_add,
+                                                lbl.clone(),
+                                                format!("{} ({} LEDs)", lbl, c.led_count),
+                                            );
+                                        }
+                                    });
+                                if ui.button("Add Component").clicked()
+                                    && !view.selected_component_to_add.is_empty()
+                                {
+                                    let mut next = ch.assigned_components.clone();
+                                    next.push(view.selected_component_to_add.clone());
+                                    let _ = client.request(&IpcRequest::SetChannelComponents {
+                                        device_id: dev.id.clone(),
+                                        channel_name: ch.name.clone(),
+                                        components: next,
+                                    });
+                                    *needs_refresh = true;
+                                }
+                            });
                         });
                     }
                 }
 
-                // Dynamic ControllableParameters
+                // Device parameters
                 if !dev.parameters.is_empty() {
                     ui.add_space(10.0);
-                    ui.label(RichText::new("Controllable Parameters").strong());
+                    ui.label(RichText::new("Lighting Settings").strong());
                     for param in &dev.parameters {
                         let current = dev
                             .parameter_values
@@ -300,19 +261,6 @@ pub fn show(
                                         *needs_refresh = true;
                                     }
                                 }
-                                "number" => {
-                                    let mut v = current.as_f64().unwrap_or(0.0);
-                                    let min = param.min.unwrap_or(0.0);
-                                    let max = param.max.unwrap_or(100.0);
-                                    if ui.add(egui::Slider::new(&mut v, min..=max)).changed() {
-                                        let _ = client.request(&IpcRequest::SetDeviceParam {
-                                            device_id: dev.id.clone(),
-                                            property: param.property.clone(),
-                                            value: ParamValue::Number(v),
-                                        });
-                                        *needs_refresh = true;
-                                    }
-                                }
                                 _ => {
                                     let mut s = current.as_str().unwrap_or("").to_string();
                                     if ui.text_edit_singleline(&mut s).lost_focus() {
@@ -331,7 +279,7 @@ pub fn show(
 
                 if !dev.recent_logs.is_empty() {
                     ui.add_space(10.0);
-                    ui.collapsing("Recent Plugin Logs", |ui| {
+                    ui.collapsing("Driver Logs", |ui| {
                         for line in &dev.recent_logs {
                             ui.label(RichText::new(line).monospace().small().weak());
                         }
