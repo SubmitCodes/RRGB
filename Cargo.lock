@@ -2334,6 +2334,7 @@ dependencies = [
  "rrgb-core",
  "serde_json",
  "walkdir",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

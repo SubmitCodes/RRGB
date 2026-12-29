@@ -1,0 +1,260 @@
+{
+  "Cargo.toml": {
+    "mtime": 1798558735.475706,
+    "seen": 1798558969.067714,
+    "ast_hash": "dcc1bb2fc48c32d7d661365eb9cc8330",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-core/Cargo.toml": {
+    "mtime": 1798558377.891513,
+    "seen": 1798558969.0677195,
+    "ast_hash": "ef080c5c3adf9fd18ba2299ecdd7e6de",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-core/src/canvas.rs": {
+    "mtime": 1798558205.6687157,
+    "seen": 1798558969.0677218,
+    "ast_hash": "5b0b7a853976910f3cb44f061b77b95a",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-core/src/config.rs": {
+    "mtime": 1798558205.8601387,
+    "seen": 1798558969.0677233,
+    "ast_hash": "475abde52f1a45df3ee43f62aca2a66e",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-core/src/effects.rs": {
+    "mtime": 1798558205.7655058,
+    "seen": 1798558969.0677242,
+    "ast_hash": "9381801e8df9c5e71944dad95867d104",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-core/src/ipc.rs": {
+    "mtime": 1798558205.957561,
+    "seen": 1798558969.0677254,
+    "ast_hash": "dd59d46b578e7144467fe88c3bda8553",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-core/src/lib.rs": {
+    "mtime": 1798558205.4684594,
+    "seen": 1798558969.0677261,
+    "ast_hash": "2896c63efde4e19f761f30bc8bbc855e",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-core/src/model.rs": {
+    "mtime": 1798558205.5676444,
+    "seen": 1798558969.067727,
+    "ast_hash": "0553ca7ca7cb0dd2876ca52763211ecb",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-daemon/Cargo.toml": {
+    "mtime": 1798558507.828952,
+    "seen": 1798558969.0677278,
+    "ast_hash": "8b887c47a6c903871eb24c1ce85cc262",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-daemon/src/ipc_server.rs": {
+    "mtime": 1798558508.1269567,
+    "seen": 1798558969.0677283,
+    "ast_hash": "4fc16e61411d24dc58698820dd1453e7",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-daemon/src/main.rs": {
+    "mtime": 1798558508.3183136,
+    "seen": 1798558969.0677295,
+    "ast_hash": "3bf0a6cee86e5ba38f8f990cf4ec4246",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-daemon/src/supervisor.rs": {
+    "mtime": 1798558694.2702818,
+    "seen": 1798558969.0677302,
+    "ast_hash": "d2d072e66b3bd1d8a85242ce26926766",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-daemon/src/tray.rs": {
+    "mtime": 1798558508.2223952,
+    "seen": 1798558969.0677311,
+    "ast_hash": "f73d85df676200cea4592b0d83155987",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-daemon/src/win_sys.rs": {
+    "mtime": 1798558507.926654,
+    "seen": 1798558969.0677319,
+    "ast_hash": "893e545ff81f1d214fe7dfaf7446ecfc",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-plugin-host/Cargo.toml": {
+    "mtime": 1798558409.4025104,
+    "seen": 1798558969.0677328,
+    "ast_hash": "3632649c80884ddb15d6692efdd0dc0c",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-plugin-host/examples/scan_smoke.rs": {
+    "mtime": 1798558507.734804,
+    "seen": 1798558969.0677335,
+    "ast_hash": "a72ddff65ce79890e1e745cb178cbfb3",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-plugin-host/src/builtin_modules.rs": {
+    "mtime": 1798558735.5837767,
+    "seen": 1798558969.0677342,
+    "ast_hash": "f67859701cb497f8047139d1473655c9",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-plugin-host/src/discovery.rs": {
+    "mtime": 1798558735.814971,
+    "seen": 1798558969.067735,
+    "ast_hash": "14d4b0c6f99c5b345aec993ef0a11151",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-plugin-host/src/hid.rs": {
+    "mtime": 1798558378.0977314,
+    "seen": 1798558969.067736,
+    "ast_hash": "0a4d95b428e26c71db657bdbe069268d",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-plugin-host/src/lib.rs": {
+    "mtime": 1798558735.6945918,
+    "seen": 1798558969.0677369,
+    "ast_hash": "7bbc48487339b864824c375512868b97",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-plugin-host/src/runtime.rs": {
+    "mtime": 1798558735.9362164,
+    "seen": 1798558969.0677376,
+    "ast_hash": "1eb584201adb610c849b04ce36ced7d0",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-ui/Cargo.toml": {
+    "mtime": 1798558865.1968815,
+    "seen": 1798558969.0677383,
+    "ast_hash": "53fd1c147a12e5f0ca3eca89fd361680",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-ui/src/client.rs": {
+    "mtime": 1798558828.840509,
+    "seen": 1798558969.0677395,
+    "ast_hash": "15ea20a51c844a8592a1e88e0e7c639c",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-ui/src/main.rs": {
+    "mtime": 1798558829.4616375,
+    "seen": 1798558969.0677402,
+    "ast_hash": "505629eff10af5f046aab03e082a541a",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-ui/src/views/devices.rs": {
+    "mtime": 1798558829.0469258,
+    "seen": 1798558969.067741,
+    "ast_hash": "b0da7c3395d6d3205e2500ebb30448d2",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-ui/src/views/effects.rs": {
+    "mtime": 1798558864.9912262,
+    "seen": 1798558969.0677416,
+    "ast_hash": "7d1de2686161b0285322c9ec8a6dbc95",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-ui/src/views/layout.rs": {
+    "mtime": 1798558865.0904276,
+    "seen": 1798558969.0677428,
+    "ast_hash": "76c62f3a99b4de2d628d485eca0dfa13",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-ui/src/views/mod.rs": {
+    "mtime": 1798558828.9406157,
+    "seen": 1798558969.0677435,
+    "ast_hash": "1c9136fc449bcd1aa98c4ed27bfd14f6",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-ui/src/views/settings.rs": {
+    "mtime": 1798558829.3627248,
+    "seen": 1798558969.067744,
+    "ast_hash": "4a1b201242e3dbb2610a13cb5ab03999",
+    "semantic_hash": ""
+  },
+  "openspec/changes/core-rgb-engine/.openspec.yaml": {
+    "mtime": 1798557881.115733,
+    "seen": 1798558969.067745,
+    "ast_hash": "2b816b8f4d7dfbb32b92081d9e130aff",
+    "semantic_hash": ""
+  },
+  "openspec/config.yaml": {
+    "mtime": 1798493438.9107907,
+    "seen": 1798558969.0677457,
+    "ast_hash": "8b9817a3753228dcb18615b01315a13f",
+    "semantic_hash": ""
+  },
+  "plugins/samples/components/sample_16led_fan.json": {
+    "mtime": 1798558378.603936,
+    "seen": 1798558969.0677466,
+    "ast_hash": "4b13cf14726f8e6cb6d7c78d6068571f",
+    "semantic_hash": ""
+  },
+  "plugins/samples/sample_channel_controller.js": {
+    "mtime": 1798558378.499504,
+    "seen": 1798558969.0677476,
+    "ast_hash": "895b7c26cee770f77507e606e7a59f6c",
+    "semantic_hash": ""
+  },
+  "plugins/samples/sample_hid_keyboard.js": {
+    "mtime": 1798558378.403982,
+    "seen": 1798558969.0677483,
+    "ast_hash": "62fb88bd49ae6473702eabccca5a6364",
+    "semantic_hash": ""
+  },
+  "AGENTS.md": {
+    "mtime": 1798556037.606008,
+    "seen": 1798558969.0677493,
+    "ast_hash": "6e236b06d553a9ee95e2128111764aea",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1798558955.895636,
+    "seen": 1798558969.0677502,
+    "ast_hash": "a7bcb8d1a380fdb39ea4281267f83cfd",
+    "semantic_hash": ""
+  },
+  "openspec/changes/core-rgb-engine/design.md": {
+    "mtime": 1798557961.4044502,
+    "seen": 1798558969.067751,
+    "ast_hash": "770873a4b73eb6994dd8302436a58611",
+    "semantic_hash": ""
+  },
+  "openspec/changes/core-rgb-engine/proposal.md": {
+    "mtime": 1798557896.586144,
+    "seen": 1798558969.0677516,
+    "ast_hash": "a6f82a2156d8ac52ed65d75df8fa10d7",
+    "semantic_hash": ""
+  },
+  "openspec/changes/core-rgb-engine/specs/daemon-ipc/spec.md": {
+    "mtime": 1798557961.204943,
+    "seen": 1798558969.0677524,
+    "ast_hash": "f946c0ca9286906265167645b174c8a1",
+    "semantic_hash": ""
+  },
+  "openspec/changes/core-rgb-engine/specs/native-desktop-ui/spec.md": {
+    "mtime": 1798557961.3045914,
+    "seen": 1798558969.0677533,
+    "ast_hash": "73977307fafc09a177119047791e43b5",
+    "semantic_hash": ""
+  },
+  "openspec/changes/core-rgb-engine/specs/plugin-runtime/spec.md": {
+    "mtime": 1798557961.0038738,
+    "seen": 1798558969.067754,
+    "ast_hash": "e928eeb902747bc11e35593706781b91",
+    "semantic_hash": ""
+  },
+  "openspec/changes/core-rgb-engine/specs/spatial-canvas/spec.md": {
+    "mtime": 1798557961.1036618,
+    "seen": 1798558969.067755,
+    "ast_hash": "2024c1ea4c32b7e84c346edafe5255be",
+    "semantic_hash": ""
+  },
+  "openspec/changes/core-rgb-engine/tasks.md": {
+    "mtime": 1798558955.9932656,
+    "seen": 1798558969.0677557,
+    "ast_hash": "e6927a31e12e5979c9a861e5d3e0aaa3",
+    "semantic_hash": ""
+  }
+}

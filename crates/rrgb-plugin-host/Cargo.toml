@@ -11,3 +11,4 @@ rquickjs.workspace = true
 rrgb-core.workspace = true
 serde_json.workspace = true
 walkdir.workspace = true
+windows-sys.workspace = true

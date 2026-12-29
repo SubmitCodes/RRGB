@@ -70,6 +70,60 @@ impl BridgeState {
         }
     }
 
+    fn channel_component_names(&self, channel_name: &str) -> Vec<String> {
+        let Some(ch) = self.channels.iter().find(|c| c.name == channel_name) else {
+            return Vec::new();
+        };
+        ch.assigned_components
+            .iter()
+            .enumerate()
+            .map(|(i, label)| format!("{label} #{i}"))
+            .collect()
+    }
+
+    fn sample_component_rgb(&self, channel_name: &str, comp_key: &str) -> Vec<Rgb> {
+        let Some(ch) = self.channels.iter().find(|c| c.name == channel_name) else {
+            return Vec::new();
+        };
+        for (idx, comp_label) in ch.assigned_components.iter().enumerate() {
+            let instance_name = format!("{comp_label} #{idx}");
+            if instance_name != comp_key && comp_label != comp_key {
+                continue;
+            }
+            let Some(comp) = self.components.get(comp_label) else {
+                continue;
+            };
+            let sub_key = format!("channel:{channel_name}:{idx}");
+            let placement = self
+                .subdevice_placements
+                .get(&sub_key)
+                .cloned()
+                .unwrap_or_else(|| self.placement.clone());
+            let size = [comp.width.max(1), comp.height.max(1)];
+            let mut out = Vec::with_capacity(comp.led_count as usize);
+            for led_i in 0..(comp.led_count as usize) {
+                let mapped_idx = comp
+                    .led_mapping
+                    .get(led_i)
+                    .copied()
+                    .map(|m| m as usize)
+                    .unwrap_or(led_i);
+                let coord = comp
+                    .led_coordinates
+                    .get(mapped_idx)
+                    .copied()
+                    .or_else(|| comp.led_coordinates.get(led_i).copied())
+                    .unwrap_or([led_i as f32, 0.0]);
+                out.push(
+                    self.frame
+                        .sample_device_led(&placement, size, coord, self.brightness),
+                );
+            }
+            return out;
+        }
+        Vec::new()
+    }
+
     fn sample_channel_rgb(&self, channel_name: &str) -> Vec<Rgb> {
         let Some(ch) = self.channels.iter().find(|c| c.name == channel_name) else {
             return Vec::new();
@@ -236,9 +290,9 @@ impl PluginSession {
                 .to_string();
             let src = state.borrow().meta.source.clone();
             let (module, _) = Module::declare(ctx.clone(), mod_name, src)
-                .map_err(|e| anyhow!("plugin compile error: {e}"))?
+                .map_err(|e| anyhow!("plugin compile error: {}", format_js_error(&ctx, e)))?
                 .eval()
-                .map_err(|e| anyhow!("plugin eval error: {e}"))?;
+                .map_err(|e| anyhow!("plugin eval error: {}", format_js_error(&ctx, e)))?;
 
             // Expose module exports on a private global so lifecycle methods can call them fast.
             let ns = module.namespace()?;
@@ -300,7 +354,7 @@ impl PluginSession {
             if let Ok(hook) = ns.get::<_, Function>(&hook_name) {
                 let _: Value = hook
                     .call(())
-                    .map_err(|e| anyhow!("{hook_name} failed: {e}"))?;
+                    .map_err(|e| anyhow!("{hook_name} failed: {}", format_js_error(&ctx, e)))?;
             }
             Ok(())
         });
@@ -386,13 +440,45 @@ impl PluginSession {
             if let Ok(func) = ns.get::<_, Function>(fn_name) {
                 let _: Value = func
                     .call(args)
-                    .map_err(|e| anyhow!("{fn_name}() failed: {e}"))?;
+                    .map_err(|e| anyhow!("{fn_name}() failed: {}", format_js_error(&ctx, e)))?;
             }
             Ok(())
         });
         self.deadline_ms.store(u64::MAX, Ordering::Relaxed);
         res
     }
+}
+
+fn format_js_error(ctx: &Ctx<'_>, err: rquickjs::Error) -> String {
+    if matches!(err, rquickjs::Error::Exception) {
+        let caught = ctx.catch();
+        if let Some(exc) = caught.as_exception() {
+            let msg = exc.message().unwrap_or_else(|| "JS Exception".into());
+            if let Some(stack) = exc.stack() {
+                let first_line = stack.lines().next().unwrap_or("").trim();
+                if !first_line.is_empty() {
+                    return format!("{msg} ({first_line})");
+                }
+            }
+            return msg;
+        }
+        if let Some(obj) = caught.as_object() {
+            let msg: String = obj.get("message").unwrap_or_else(|_| format!("{caught:?}"));
+            let stack: String = obj.get("stack").unwrap_or_default();
+            let first = stack.lines().next().unwrap_or("").trim();
+            if !first.is_empty() {
+                return format!("{msg} ({first})");
+            }
+            return msg;
+        }
+        if let Some(s) = caught.as_string() {
+            if let Ok(st) = s.to_string() {
+                return st;
+            }
+        }
+        return format!("{caught:?}");
+    }
+    err.to_string()
 }
 
 fn inject_parameter_globals(
@@ -506,22 +592,39 @@ fn format_color_array<'js>(
 fn install_device_api<'js>(ctx: &Ctx<'js>, state: Rc<RefCell<BridgeState>>) -> Result<()> {
     let dev = Object::new(ctx.clone())?;
 
-    // device.log(msg)
+    // device.log(msg, ...opts)
     {
         let st = Rc::clone(&state);
         dev.set(
             "log",
-            Function::new(ctx.clone(), move |msg: Value<'_>| -> rquickjs::Result<()> {
-                let text = if let Some(s) = msg.as_string() {
-                    s.to_string().unwrap_or_default()
-                } else if let Some(n) = msg.as_number() {
-                    n.to_string()
-                } else if let Some(b) = msg.as_bool() {
-                    b.to_string()
-                } else {
-                    format!("{:?}", msg.type_of())
-                };
-                st.borrow_mut().push_log(text);
+            Function::new(
+                ctx.clone(),
+                move |args: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<()> {
+                    if let Some(msg) = args.0.first() {
+                        let text = if let Some(s) = msg.as_string() {
+                            s.to_string().unwrap_or_default()
+                        } else if let Some(n) = msg.as_number() {
+                            n.to_string()
+                        } else if let Some(b) = msg.as_bool() {
+                            b.to_string()
+                        } else {
+                            format!("{:?}", msg.type_of())
+                        };
+                        st.borrow_mut().push_log(text);
+                    }
+                    Ok(())
+                },
+            )?,
+        )?;
+    }
+
+    // device.flush()
+    {
+        let st = Rc::clone(&state);
+        dev.set(
+            "flush",
+            Function::new(ctx.clone(), move || -> rquickjs::Result<()> {
+                st.borrow_mut().conn.clear_read_buffer();
                 Ok(())
             })?,
         )?;
@@ -560,7 +663,7 @@ fn install_device_api<'js>(ctx: &Ctx<'js>, state: Rc<RefCell<BridgeState>>) -> R
         )?;
     }
 
-    // device.read(packet, size)
+    // device.read(packet, size, timeout?)
     {
         let st = Rc::clone(&state);
         dev.set(
@@ -568,17 +671,31 @@ fn install_device_api<'js>(ctx: &Ctx<'js>, state: Rc<RefCell<BridgeState>>) -> R
             Function::new(
                 ctx.clone(),
                 move |ctx: Ctx<'js>,
-                      _packet: Value<'js>,
+                      packet: Value<'js>,
                       size: usize,
                       timeout: rquickjs::function::Opt<i32>|
                       -> rquickjs::Result<Array<'js>> {
-                    let timeout_ms = timeout.0.unwrap_or(10);
+                    let req = js_array_to_bytes(&packet);
+                    let timeout_ms = timeout.0.unwrap_or(100);
                     let data = {
                         let mut guard = st.borrow_mut();
                         match guard.conn.read_report(size, timeout_ms) {
                             Ok(bytes) => {
-                                guard.last_read_size = bytes.len();
-                                bytes
+                                // Windows hidapi omits the leading 0x00 report ID on non-numbered reports;
+                                // SignalRGB plugins expect index 0 to hold the 0x00 report ID when requested.
+                                let aligned = if req.first() == Some(&0)
+                                    && !bytes.is_empty()
+                                    && bytes.len() + 1 == size
+                                {
+                                    let mut v = Vec::with_capacity(size);
+                                    v.push(0x00);
+                                    v.extend_from_slice(&bytes);
+                                    v
+                                } else {
+                                    bytes
+                                };
+                                guard.last_read_size = aligned.len();
+                                aligned
                             }
                             Err(_) => {
                                 guard.last_read_size = 0;
@@ -822,14 +939,17 @@ fn install_device_api<'js>(ctx: &Ctx<'js>, state: Rc<RefCell<BridgeState>>) -> R
         )?,
     )?;
 
-    // device.addChannel(name, maxLeds)
+    // device.addChannel(name, maxLeds, ...extra)
     {
         let st = Rc::clone(&state);
         dev.set(
             "addChannel",
             Function::new(
                 ctx.clone(),
-                move |name: String, max_leds: u32| -> rquickjs::Result<()> {
+                move |name: String,
+                      max_leds: u32,
+                      _extra: rquickjs::function::Rest<Value<'js>>|
+                      -> rquickjs::Result<()> {
                     let mut g = st.borrow_mut();
                     if let Some(ch) = g.channels.iter_mut().find(|c| c.name == name) {
                         ch.max_leds = max_leds;
@@ -880,6 +1000,44 @@ fn install_device_api<'js>(ctx: &Ctx<'js>, state: Rc<RefCell<BridgeState>>) -> R
                       order: rquickjs::function::Opt<Value<'js>>|
                       -> rquickjs::Result<Array<'js>> {
                     let colors = st.borrow().sample_channel_rgb(&name);
+                    let mode_str = mode.0.unwrap_or_else(|| "Inline".into());
+                    let ord = parse_order_value(order.0);
+                    format_color_array(&ctx, &colors, &mode_str, ord)
+                },
+            )?,
+        )?;
+    }
+
+    {
+        let st = Rc::clone(&state);
+        dev.set(
+            "__channelComponentNames",
+            Function::new(
+                ctx.clone(),
+                move |ctx: Ctx<'js>, name: String| -> rquickjs::Result<Array<'js>> {
+                    let names = st.borrow().channel_component_names(&name);
+                    let arr = Array::new(ctx.clone())?;
+                    for (i, n) in names.iter().enumerate() {
+                        arr.set(i, n.as_str())?;
+                    }
+                    Ok(arr)
+                },
+            )?,
+        )?;
+    }
+    {
+        let st = Rc::clone(&state);
+        dev.set(
+            "__channelComponentColors",
+            Function::new(
+                ctx.clone(),
+                move |ctx: Ctx<'js>,
+                      channel_name: String,
+                      comp_name: String,
+                      mode: rquickjs::function::Opt<String>,
+                      order: rquickjs::function::Opt<Value<'js>>|
+                      -> rquickjs::Result<Array<'js>> {
+                    let colors = st.borrow().sample_component_rgb(&channel_name, &comp_name);
                     let mode_str = mode.0.unwrap_or_else(|| "Inline".into());
                     let ord = parse_order_value(order.0);
                     format_color_array(&ctx, &colors, &mode_str, ord)
@@ -1140,19 +1298,19 @@ fn install_device_api<'js>(ctx: &Ctx<'js>, state: Rc<RefCell<BridgeState>>) -> R
     }
 
     // Safe compatibility stubs for Change 2 (Fan Control & Temperature Sensors) + misc UX hooks
-    dev.set("setImageFromUrl", Function::new(ctx.clone(), |_u: String| -> rquickjs::Result<()> { Ok(()) })?)?;
-    dev.set("addFeature", Function::new(ctx.clone(), |_f: String| -> rquickjs::Result<()> { Ok(()) })?)?;
-    dev.set("notify", Function::new(ctx.clone(), |_t: Value<'_>, _m: rquickjs::function::Opt<Value<'_>>| -> rquickjs::Result<()> { Ok(()) })?)?;
+    dev.set("setImageFromUrl", Function::new(ctx.clone(), |_a: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<()> { Ok(()) })?)?;
+    dev.set("addFeature", Function::new(ctx.clone(), |_a: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<()> { Ok(()) })?)?;
+    dev.set("notify", Function::new(ctx.clone(), |_a: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<()> { Ok(()) })?)?;
     dev.set("lcdControlAllowed", Function::new(ctx.clone(), || -> rquickjs::Result<bool> { Ok(false) })?)?;
     dev.set("fanControlDisabled", Function::new(ctx.clone(), || -> rquickjs::Result<bool> { Ok(true) })?)?;
-    dev.set("createFanControl", Function::new(ctx.clone(), |_id: Value<'_>| -> rquickjs::Result<()> { Ok(()) })?)?;
-    dev.set("removeFanControl", Function::new(ctx.clone(), |_id: Value<'_>| -> rquickjs::Result<()> { Ok(()) })?)?;
-    dev.set("getFanlevel", Function::new(ctx.clone(), |_id: Value<'_>| -> rquickjs::Result<f64> { Ok(50.0) })?)?;
-    dev.set("getNormalizedFanlevel", Function::new(ctx.clone(), |_id: Value<'_>| -> rquickjs::Result<f64> { Ok(0.5) })?)?;
-    dev.set("setRPM", Function::new(ctx.clone(), |_id: Value<'_>, _rpm: Value<'_>| -> rquickjs::Result<()> { Ok(()) })?)?;
-    dev.set("createTemperatureSensor", Function::new(ctx.clone(), |_id: Value<'_>| -> rquickjs::Result<()> { Ok(()) })?)?;
-    dev.set("removeTemperatureSensor", Function::new(ctx.clone(), |_id: Value<'_>| -> rquickjs::Result<()> { Ok(()) })?)?;
-    dev.set("SetTemperature", Function::new(ctx.clone(), |_id: Value<'_>, _temp: Value<'_>| -> rquickjs::Result<()> { Ok(()) })?)?;
+    dev.set("createFanControl", Function::new(ctx.clone(), |_a: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<()> { Ok(()) })?)?;
+    dev.set("removeFanControl", Function::new(ctx.clone(), |_a: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<()> { Ok(()) })?)?;
+    dev.set("getFanlevel", Function::new(ctx.clone(), |_a: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<f64> { Ok(50.0) })?)?;
+    dev.set("getNormalizedFanlevel", Function::new(ctx.clone(), |_a: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<f64> { Ok(0.5) })?)?;
+    dev.set("setRPM", Function::new(ctx.clone(), |_a: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<()> { Ok(()) })?)?;
+    dev.set("createTemperatureSensor", Function::new(ctx.clone(), |_a: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<()> { Ok(()) })?)?;
+    dev.set("removeTemperatureSensor", Function::new(ctx.clone(), |_a: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<()> { Ok(()) })?)?;
+    dev.set("SetTemperature", Function::new(ctx.clone(), |_a: rquickjs::function::Rest<Value<'js>>| -> rquickjs::Result<()> { Ok(()) })?)?;
 
     ctx.globals().set("device", dev)?;
 
@@ -1162,10 +1320,14 @@ fn install_device_api<'js>(ctx: &Ctx<'js>, state: Rc<RefCell<BridgeState>>) -> R
         device.channel = function(name) {
             return {
                 name: name,
+                overrideColors: false,
                 get ledCount() { return device.__channelLedCount(name); },
                 LedCount: function() { return device.__channelLedCount(name); },
+                SetLedLimit: function(limit) { device.SetLedLimit(limit); },
                 shouldPulseColors: function() { return false; },
-                getColors: function(mode, order) { return device.__channelGetColors(name, mode, order); }
+                getColors: function(mode, order) { return device.__channelGetColors(name, mode, order); },
+                getComponentNames: function() { return device.__channelComponentNames(name); },
+                getComponentColors: function(comp, mode, order) { return device.__channelComponentColors(name, comp, mode, order); }
             };
         };
         "#,
