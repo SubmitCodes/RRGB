@@ -8,6 +8,7 @@ use rrgb_core::{
 };
 use std::ffi::c_void;
 use std::ptr;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
@@ -18,6 +19,11 @@ const NVAPI_OK: NvStatus = 0;
 const NVAPI_MAX_GPUS: usize = 64;
 const MSI_SUBVENDOR_ID: u16 = 0x1462;
 const MSI_I2C_ADDR_7BIT: u8 = 0x68;
+
+// Minimum interval between NVAPI I2C transactions so the GPU kernel driver (nvlddmkm)
+// is never starved or stalled while rendering desktop/games.
+const MIN_I2C_FRAME_INTERVAL: Duration = Duration::from_millis(125); // ~8 FPS max over I2C
+const MIN_SINGLE_ZONE_INTERVAL: Duration = Duration::from_millis(200);
 
 const ID_INITIALIZE: u32 = 0x0150_E828;
 const ID_ENUM_PHYSICAL_GPUS: u32 = 0xE5AC_921F;
@@ -154,14 +160,13 @@ pub fn discover_msi_gpus() -> Vec<DiscoveredMsiGpu> {
                 }
             }
 
-            // Hold an extra module ref per driver so Drop can FreeLibrary safely
             let own_mod = LoadLibraryW(dll.as_ptr());
             let is_lovelace_or_newer = pci_device >= 0x2680;
             let params = standard_rgb_parameters(vec![ControllableParameter {
                 property: "SingleZoneMode".into(),
                 group: "lighting".into(),
                 label: "Single Zone Mode".into(),
-                description: "Send static single-zone color instead of 34-LED per-LED stream".into(),
+                description: "Send static single-zone color instead of per-LED block stream".into(),
                 param_type: "boolean".into(),
                 min: None,
                 max: None,
@@ -181,6 +186,12 @@ pub fn discover_msi_gpus() -> Vec<DiscoveredMsiGpu> {
                         product_id: sub_device,
                         led_count: if is_lovelace_or_newer { 16 } else { 8 },
                         per_led_supported: is_lovelace_or_newer,
+                        active_port: None,
+                        block_write_supported: is_lovelace_or_newer,
+                        last_single_zone: false,
+                        last_sent_colors: Vec::new(),
+                        last_i2c_write: Instant::now() - Duration::from_secs(10),
+                        bus_disabled: false,
                     }),
                     default_placement: LayoutPlacement {
                         x: 160.0,
@@ -190,7 +201,10 @@ pub fn discover_msi_gpus() -> Vec<DiscoveredMsiGpu> {
                         enabled: true,
                     },
                     default_parameters: params,
-                    conflicting_processes: vec!["MSI.CentralServer.exe".into(), "LEDKeeper2.exe".into()],
+                    conflicting_processes: vec![
+                        "MSI.CentralServer.exe".into(),
+                        "LEDKeeper2.exe".into(),
+                    ],
                 },
             });
         }
@@ -209,6 +223,15 @@ pub struct MsiGpuDriver {
     product_id: u16,
     led_count: usize,
     per_led_supported: bool,
+    /// Cached working NVAPI I2C port ID probed once during `initialize()`.
+    active_port: Option<u8>,
+    /// Cached whether 136-byte per-LED block write (`0x49`) is accepted by this VBIOS.
+    block_write_supported: bool,
+    last_single_zone: bool,
+    last_sent_colors: Vec<Rgb>,
+    last_i2c_write: Instant,
+    /// Stops hammering NVAPI I2C if no MSI Mystic Light controller responds on this GPU.
+    bus_disabled: bool,
 }
 
 unsafe impl Send for MsiGpuDriver {}
@@ -224,7 +247,7 @@ impl Drop for MsiGpuDriver {
 }
 
 impl MsiGpuDriver {
-    fn i2c_write_reg(&self, reg: u8, data: &[u8]) -> Result<()> {
+    fn i2c_write_on_port(&self, port_id: u8, reg: u8, data: &[u8]) -> NvStatus {
         let mut reg_buf = [reg];
         let mut payload = data.to_vec();
         let mut info = NvI2cInfoV3 {
@@ -238,18 +261,33 @@ impl MsiGpuDriver {
             size: payload.len() as u32,
             i2c_speed: 0xFFFF,
             i2c_speed_khz: 2, // 100 kHz
-            port_id: 1,
+            port_id,
             is_port_id_set: 1,
         };
         let mut unknown = 0u32;
-        let status = unsafe { (self.write_ex)(self.handle, &mut info, &mut unknown) };
-        if status != NVAPI_OK {
-            // Retry on port 0 if port 1 returned error
-            info.port_id = 0;
-            let status2 = unsafe { (self.write_ex)(self.handle, &mut info, &mut unknown) };
-            if status2 != NVAPI_OK {
-                return Err(anyhow!("NVAPI I2C write reg 0x{reg:02X} failed ({status}/{status2})"));
+        unsafe { (self.write_ex)(self.handle, &mut info, &mut unknown) }
+    }
+
+    /// Probe ports 1 and 0 ONCE at init so we never retry a dead port on every frame.
+    fn probe_port(&mut self) -> Option<u8> {
+        for port in [1u8, 0u8] {
+            if self.i2c_write_on_port(port, 0x2D, &[0x00]) == NVAPI_OK {
+                self.active_port = Some(port);
+                return Some(port);
             }
+        }
+        None
+    }
+
+    fn i2c_write_reg(&self, reg: u8, data: &[u8]) -> Result<()> {
+        let Some(port) = self.active_port else {
+            return Err(anyhow!("MSI GPU I2C port unavailable"));
+        };
+        let status = self.i2c_write_on_port(port, reg, data);
+        if status != NVAPI_OK {
+            return Err(anyhow!(
+                "NVAPI I2C write reg 0x{reg:02X} on port {port} failed ({status})"
+            ));
         }
         Ok(())
     }
@@ -258,8 +296,9 @@ impl MsiGpuDriver {
         self.i2c_write_reg(reg, &[val])
     }
 
-    fn enter_software_mode(&self, single_zone: bool) {
-        if single_zone || !self.per_led_supported {
+    fn enter_software_mode(&mut self, single_zone: bool) {
+        self.last_single_zone = single_zone;
+        if single_zone || !self.per_led_supported || !self.block_write_supported {
             let _ = self.write_byte(0x2E, 0x00);
             let _ = self.write_byte(0x2D, 0x00);
             let _ = self.write_byte(0x22, 0x13); // Static
@@ -287,15 +326,51 @@ impl MsiGpuDriver {
         }
     }
 
-    fn send_colors(&self, colors: &[Rgb], single_zone: bool) -> Result<()> {
-        if single_zone || !self.per_led_supported {
-            let c = colors.first().copied().unwrap_or(Rgb::BLACK);
-            let _ = self.write_byte(0x22, 0x13);
-            self.write_byte(0x30, c.r)?;
-            self.write_byte(0x31, c.g)?;
-            self.write_byte(0x32, c.b)?;
+    fn colors_changed_significantly(&self, next: &[Rgb]) -> bool {
+        if self.last_sent_colors.len() != next.len() {
+            return true;
+        }
+        self.last_sent_colors.iter().zip(next.iter()).any(|(a, b)| {
+            a.r.abs_diff(b.r) > 2 || a.g.abs_diff(b.g) > 2 || a.b.abs_diff(b.b) > 2
+        })
+    }
+
+    fn send_colors(&mut self, colors: &[Rgb], single_zone: bool) -> Result<()> {
+        if self.bus_disabled {
             return Ok(());
         }
+
+        let use_single = single_zone || !self.per_led_supported || !self.block_write_supported;
+        if use_single != self.last_single_zone {
+            self.enter_software_mode(use_single);
+            self.last_sent_colors.clear();
+        }
+
+        // Skip redundant NVAPI I2C transfers completely when colors haven't changed (0 GPU stall!)
+        if !self.colors_changed_significantly(colors) {
+            return Ok(());
+        }
+
+        // Rate-limit I2C writes so we never contend with Windows DWM / games on the GPU RM lock
+        let min_interval = if use_single {
+            MIN_SINGLE_ZONE_INTERVAL
+        } else {
+            MIN_I2C_FRAME_INTERVAL
+        };
+        if self.last_i2c_write.elapsed() < min_interval {
+            return Ok(());
+        }
+
+        if use_single {
+            let c = colors.first().copied().unwrap_or(Rgb::BLACK);
+            let _ = self.write_byte(0x30, c.r);
+            let _ = self.write_byte(0x31, c.g);
+            let _ = self.write_byte(0x32, c.b);
+            self.last_sent_colors = colors.to_vec();
+            self.last_i2c_write = Instant::now();
+            return Ok(());
+        }
+
         // Lovelace MSI Mystic Light per-LED block: 34 LEDs x 4 bytes (B, G, R, 0) = 136 bytes on reg 0x49
         let mut block = [0u8; 136];
         for i in 0..34 {
@@ -309,20 +384,32 @@ impl MsiGpuDriver {
             block[off + 2] = c.r;
             block[off + 3] = 0x00;
         }
-        // Try block write; if driver/VBIOS rejects 136-byte I2C transfer, fall back to static color
         if self.i2c_write_reg(0x49, &block).is_err() {
+            // Remember that 136-byte I2C block write isn't accepted so we never retry & stall again
+            self.block_write_supported = false;
+            self.enter_software_mode(true);
             let c = colors.first().copied().unwrap_or(Rgb::BLACK);
-            let _ = self.write_byte(0x22, 0x13);
             let _ = self.write_byte(0x30, c.r);
             let _ = self.write_byte(0x31, c.g);
             let _ = self.write_byte(0x32, c.b);
         }
+        self.last_sent_colors = colors.to_vec();
+        self.last_i2c_write = Instant::now();
         Ok(())
     }
 }
 
 impl HardwareDriver for MsiGpuDriver {
     fn initialize(&mut self, ctx: &mut DeviceRuntimeContext) -> Result<()> {
+        let Some(port) = self.probe_port() else {
+            self.bus_disabled = true;
+            ctx.log(format!(
+                "No MSI I2C controller responded at 0x{:02X}; GPU RGB disabled cleanly to avoid bus stalls.",
+                MSI_I2C_ADDR_7BIT
+            ));
+            return Ok(());
+        };
+
         let single = ctx
             .parameter_values
             .get("SingleZoneMode")
@@ -330,8 +417,8 @@ impl HardwareDriver for MsiGpuDriver {
             .unwrap_or(false);
         self.enter_software_mode(single);
         ctx.log(format!(
-            "{} initialized over NVAPI I2C (addr 0x{:02X})",
-            self.name, MSI_I2C_ADDR_7BIT
+            "{} initialized on NVAPI I2C port {} (addr 0x{:02X}, max ~8 Hz throttled)",
+            self.name, port, MSI_I2C_ADDR_7BIT
         ));
         Ok(())
     }
@@ -342,6 +429,9 @@ impl HardwareDriver for MsiGpuDriver {
         brightness: f32,
         ctx: &DeviceRuntimeContext,
     ) -> Result<()> {
+        if self.bus_disabled {
+            return Ok(());
+        }
         let single = ctx
             .parameter_values
             .get("SingleZoneMode")
@@ -359,6 +449,11 @@ impl HardwareDriver for MsiGpuDriver {
     }
 
     fn shutdown(&mut self, suspending: bool, ctx: &DeviceRuntimeContext) -> Result<()> {
+        if self.bus_disabled {
+            return Ok(());
+        }
+        self.last_sent_colors.clear();
+        self.last_i2c_write = Instant::now() - Duration::from_secs(10);
         let c = ctx.shutdown_color(suspending);
         let _ = self.send_colors(&vec![c; self.led_count], false);
         Ok(())

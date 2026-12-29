@@ -656,6 +656,7 @@ impl DaemonSupervisor {
                 let mut last_cooling = Instant::now() - Duration::from_secs(5);
                 let mut paused_by_suspend = false;
                 let mut consecutive_errors = 0u32;
+                let mut last_status = DeviceStatus::Running;
 
                 loop {
                     while let Ok(cmd) = cmd_rx.try_recv() {
@@ -740,20 +741,25 @@ impl DaemonSupervisor {
                                 } else {
                                     DeviceStatus::Running
                                 };
-                                *snap_ref.write().unwrap() = matched.driver.snapshot(
-                                    &dev_id_clone,
-                                    &ctx,
-                                    active_conflicts.clone(),
-                                    status,
-                                );
+                                if status != last_status {
+                                    last_status = status.clone();
+                                    *snap_ref.write().unwrap() = matched.driver.snapshot(
+                                        &dev_id_clone,
+                                        &ctx,
+                                        active_conflicts.clone(),
+                                        status,
+                                    );
+                                }
                             }
                             Err(e) => {
                                 consecutive_errors += 1;
+                                let err_status = DeviceStatus::Error(format!("Render error: {e}"));
+                                last_status = err_status.clone();
                                 *snap_ref.write().unwrap() = matched.driver.snapshot(
                                     &dev_id_clone,
                                     &ctx,
                                     active_conflicts.clone(),
-                                    DeviceStatus::Error(format!("Render error: {e}")),
+                                    err_status,
                                 );
                                 if consecutive_errors >= 10 {
                                     return;
@@ -768,7 +774,7 @@ impl DaemonSupervisor {
                         }
                     }
 
-                    thread::sleep(Duration::from_millis(25));
+                    thread::sleep(Duration::from_millis(33));
                 }
             })
             .expect("failed to spawn device worker");
