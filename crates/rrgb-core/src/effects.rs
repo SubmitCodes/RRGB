@@ -88,14 +88,14 @@ impl EffectRenderer for BuiltInEffectRenderer {
                 let sc = scale.max(0.05);
                 let sat = saturation.clamp(0.0, 1.0);
                 let phase = t * speed;
+                let dx = (cos_a * sc) / w;
+                let dy = (sin_a * sc) / h;
                 let width = frame.width as usize;
                 for y in 0..frame.height {
-                    let ny = y as f32 / h;
+                    let row_base = (y as f32) * dy - phase;
                     let row_off = (y as usize) * width * 3;
                     for x in 0..frame.width {
-                        let nx = x as f32 / w;
-                        let proj = (nx * cos_a + ny * sin_a) * sc;
-                        let hue = (proj - phase).rem_euclid(1.0);
+                        let hue = (row_base + (x as f32) * dx).rem_euclid(1.0);
                         let c = hsv_to_rgb(hue, sat, 1.0);
                         let idx = row_off + (x as usize) * 3;
                         frame.pixels[idx] = c.r;

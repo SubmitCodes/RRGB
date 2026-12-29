@@ -45,7 +45,7 @@ rrgb-drivers = { path = "crates/rrgb-drivers" }
 rrgb-cooling = { path = "crates/rrgb-cooling" }
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"

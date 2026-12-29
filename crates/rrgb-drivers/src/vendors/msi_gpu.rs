@@ -20,10 +20,14 @@ const NVAPI_MAX_GPUS: usize = 64;
 const MSI_SUBVENDOR_ID: u16 = 0x1462;
 const MSI_I2C_ADDR_7BIT: u8 = 0x68;
 
+// NVAPI_I2C_SPEED enum: 0=DEFAULT, 1=3KHZ, 2=10KHZ, 3=33KHZ, 4=100KHZ, 5=200KHZ, 6=400KHZ
+const NVAPI_I2C_SPEED_100KHZ: u32 = 4;
+const NVAPI_I2C_SPEED_400KHZ: u32 = 6;
+
 // Minimum interval between NVAPI I2C transactions so the GPU kernel driver (nvlddmkm)
 // is never starved or stalled while rendering desktop/games.
-const MIN_I2C_FRAME_INTERVAL: Duration = Duration::from_millis(125); // ~8 FPS max over I2C
-const MIN_SINGLE_ZONE_INTERVAL: Duration = Duration::from_millis(200);
+const MIN_I2C_FRAME_INTERVAL: Duration = Duration::from_millis(200); // 5 FPS max over I2C
+const MIN_SINGLE_ZONE_INTERVAL: Duration = Duration::from_millis(160);
 
 const ID_INITIALIZE: u32 = 0x0150_E828;
 const ID_ENUM_PHYSICAL_GPUS: u32 = 0xE5AC_921F;
@@ -187,6 +191,7 @@ pub fn discover_msi_gpus() -> Vec<DiscoveredMsiGpu> {
                         led_count: if is_lovelace_or_newer { 16 } else { 8 },
                         per_led_supported: is_lovelace_or_newer,
                         active_port: None,
+                        i2c_speed_khz: NVAPI_I2C_SPEED_400KHZ,
                         block_write_supported: is_lovelace_or_newer,
                         last_single_zone: false,
                         last_sent_colors: Vec::new(),
@@ -225,6 +230,7 @@ pub struct MsiGpuDriver {
     per_led_supported: bool,
     /// Cached working NVAPI I2C port ID probed once during `initialize()`.
     active_port: Option<u8>,
+    i2c_speed_khz: u32,
     /// Cached whether 136-byte per-LED block write (`0x49`) is accepted by this VBIOS.
     block_write_supported: bool,
     last_single_zone: bool,
@@ -247,7 +253,7 @@ impl Drop for MsiGpuDriver {
 }
 
 impl MsiGpuDriver {
-    fn i2c_write_on_port(&self, port_id: u8, reg: u8, data: &[u8]) -> NvStatus {
+    fn i2c_write_on_port(&self, port_id: u8, speed_khz: u32, reg: u8, data: &[u8]) -> NvStatus {
         let mut reg_buf = [reg];
         let mut payload = data.to_vec();
         let mut info = NvI2cInfoV3 {
@@ -260,7 +266,7 @@ impl MsiGpuDriver {
             data: payload.as_mut_ptr(),
             size: payload.len() as u32,
             i2c_speed: 0xFFFF,
-            i2c_speed_khz: 2, // 100 kHz
+            i2c_speed_khz: speed_khz,
             port_id,
             is_port_id_set: 1,
         };
@@ -268,12 +274,16 @@ impl MsiGpuDriver {
         unsafe { (self.write_ex)(self.handle, &mut info, &mut unknown) }
     }
 
-    /// Probe ports 1 and 0 ONCE at init so we never retry a dead port on every frame.
+    /// Probe ports 1 and 0 ONCE at init (trying 400 kHz first for minimal kernel lock time,
+    /// falling back to 100 kHz if unsupported).
     fn probe_port(&mut self) -> Option<u8> {
-        for port in [1u8, 0u8] {
-            if self.i2c_write_on_port(port, 0x2D, &[0x00]) == NVAPI_OK {
-                self.active_port = Some(port);
-                return Some(port);
+        for speed in [NVAPI_I2C_SPEED_400KHZ, NVAPI_I2C_SPEED_100KHZ] {
+            for port in [1u8, 0u8] {
+                if self.i2c_write_on_port(port, speed, 0x2D, &[0x00]) == NVAPI_OK {
+                    self.active_port = Some(port);
+                    self.i2c_speed_khz = speed;
+                    return Some(port);
+                }
             }
         }
         None
@@ -283,7 +293,7 @@ impl MsiGpuDriver {
         let Some(port) = self.active_port else {
             return Err(anyhow!("MSI GPU I2C port unavailable"));
         };
-        let status = self.i2c_write_on_port(port, reg, data);
+        let status = self.i2c_write_on_port(port, self.i2c_speed_khz, reg, data);
         if status != NVAPI_OK {
             return Err(anyhow!(
                 "NVAPI I2C write reg 0x{reg:02X} on port {port} failed ({status})"

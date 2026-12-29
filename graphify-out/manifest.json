@@ -66,9 +66,9 @@
     "semantic_hash": ""
   },
   "crates/rrgb-daemon/src/supervisor.rs": {
-    "mtime": 1798562400.1702075,
-    "seen": 1798562595.8173807,
-    "ast_hash": "ac622a4cbb2b81595e408a71fab145f6",
+    "mtime": 1798563462.1882646,
+    "seen": 1798563554.4693935,
+    "ast_hash": "5ef8ee10cb89b1901cb55f51e7e4713e",
     "semantic_hash": ""
   },
   "crates/rrgb-daemon/src/tray.rs": {
@@ -360,9 +360,9 @@
     "semantic_hash": ""
   },
   "crates/rrgb-drivers/src/vendors/msi_gpu.rs": {
-    "mtime": 1798562005.2519183,
-    "seen": 1798562595.8173945,
-    "ast_hash": "daa9985451d9c2e4cbd0d04edd7cddd5",
+    "mtime": 1798563462.0793173,
+    "seen": 1798563554.4694076,
+    "ast_hash": "558ca1e892a930059059f86c67607593",
     "semantic_hash": ""
   },
   "crates/rrgb-ui/src/views/monitoring.rs": {
