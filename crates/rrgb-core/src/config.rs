@@ -1,4 +1,4 @@
-use crate::cooling::{FanControlMode, FanCurveConfig};
+use crate::cooling::{CoolingProfile, FanControlMode, FanCurveConfig, FanSettings};
 use crate::effects::EffectConfig;
 use crate::model::{LayoutPlacement, ParamValue};
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,12 @@ pub struct AppConfig {
     pub fan_curves: Vec<FanCurveConfig>,
     #[serde(default)]
     pub fan_modes: BTreeMap<String, FanControlMode>,
+    #[serde(default = "default_cooling_profiles")]
+    pub cooling_profiles: Vec<CoolingProfile>,
+    #[serde(default = "default_profile_id")]
+    pub active_cooling_profile: String,
+    #[serde(default)]
+    pub fan_settings: BTreeMap<String, FanSettings>,
 }
 
 fn default_target_fps() -> u32 {
@@ -77,7 +83,17 @@ fn default_fan_curves() -> Vec<FanCurveConfig> {
     vec![
         FanCurveConfig::default_balanced(),
         FanCurveConfig::default_quiet(),
+        FanCurveConfig::default_max(),
+        FanCurveConfig::default_pump(),
     ]
+}
+
+fn default_cooling_profiles() -> Vec<CoolingProfile> {
+    vec![CoolingProfile::default()]
+}
+
+fn default_profile_id() -> String {
+    "default".into()
 }
 
 impl Default for AppConfig {
@@ -94,6 +110,9 @@ impl Default for AppConfig {
             wled_hosts: Vec::new(),
             fan_curves: default_fan_curves(),
             fan_modes: BTreeMap::new(),
+            cooling_profiles: default_cooling_profiles(),
+            active_cooling_profile: default_profile_id(),
+            fan_settings: BTreeMap::new(),
         }
     }
 }
@@ -133,6 +152,34 @@ impl AppConfig {
         if self.fan_curves.is_empty() {
             self.fan_curves = default_fan_curves();
         }
+        if self.cooling_profiles.is_empty() {
+            let mut def = CoolingProfile::default();
+            def.fan_modes = self.fan_modes.clone();
+            self.cooling_profiles.push(def);
+        }
+        if !self
+            .cooling_profiles
+            .iter()
+            .any(|p| p.id == self.active_cooling_profile)
+        {
+            self.active_cooling_profile = self.cooling_profiles[0].id.clone();
+        }
+    }
+
+    pub fn active_fan_modes(&self) -> &BTreeMap<String, FanControlMode> {
+        self.cooling_profiles
+            .iter()
+            .find(|p| p.id == self.active_cooling_profile)
+            .map(|p| &p.fan_modes)
+            .unwrap_or(&self.fan_modes)
+    }
+
+    pub fn active_fan_modes_mut(&mut self) -> &mut BTreeMap<String, FanControlMode> {
+        let active = self.active_cooling_profile.clone();
+        if let Some(idx) = self.cooling_profiles.iter().position(|p| p.id == active) {
+            return &mut self.cooling_profiles[idx].fan_modes;
+        }
+        &mut self.fan_modes
     }
 }
 
@@ -142,21 +189,21 @@ mod tests {
 
     #[test]
     fn config_round_trips_toml() {
-        let dir = std::env::temp_dir().join(format!("rrgb_cfg_v2_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rrgb_cfg_v3_test_{}", std::process::id()));
         let path = dir.join("config.toml");
 
         let mut cfg = AppConfig::default();
         cfg.target_fps = 45;
         cfg.brightness = 0.75;
-        cfg.fan_modes
+        cfg.active_fan_modes_mut()
             .insert("gpu:0:fan0".into(), FanControlMode::Fixed { duty_pct: 60.0 });
-        cfg.wled_hosts.push(WledHostConfig {
-            name: "Desk Strip".into(),
-            host: "192.168.1.50".into(),
-            port: 21324,
-            led_count: 60,
-        });
-
+        cfg.fan_settings.insert(
+            "gpu:0:fan0".into(),
+            FanSettings {
+                display_name: Some("GPU Primary".into()),
+                ..Default::default()
+            },
+        );
         cfg.save_to(&path).unwrap();
         let loaded = AppConfig::load_or_default(&path).unwrap();
         assert_eq!(loaded, cfg);

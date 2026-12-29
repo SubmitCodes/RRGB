@@ -1,8 +1,8 @@
 {
   "Cargo.toml": {
-    "mtime": 1798559358.960927,
-    "seen": 1798559487.855421,
-    "ast_hash": "838982b7cf42d70ae116dcabdbc633b7",
+    "mtime": 1798560195.1508398,
+    "seen": 1798560431.9860694,
+    "ast_hash": "75da86ee4ee94d7b24f096151e71be2d",
     "semantic_hash": ""
   },
   "crates/rrgb-core/Cargo.toml": {
@@ -18,9 +18,9 @@
     "semantic_hash": ""
   },
   "crates/rrgb-core/src/config.rs": {
-    "mtime": 1798558205.8601387,
-    "seen": 1798558969.0677233,
-    "ast_hash": "475abde52f1a45df3ee43f62aca2a66e",
+    "mtime": 1798559999.839979,
+    "seen": 1798560431.9860873,
+    "ast_hash": "0bde888144bcc06e282c12a98df2a2dc",
     "semantic_hash": ""
   },
   "crates/rrgb-core/src/effects.rs": {
@@ -30,99 +30,57 @@
     "semantic_hash": ""
   },
   "crates/rrgb-core/src/ipc.rs": {
-    "mtime": 1798558205.957561,
-    "seen": 1798558969.0677254,
-    "ast_hash": "dd59d46b578e7144467fe88c3bda8553",
+    "mtime": 1798559999.9564888,
+    "seen": 1798560431.9860916,
+    "ast_hash": "dbd75c4b5ae99f8f5fe05494bdbdc135",
     "semantic_hash": ""
   },
   "crates/rrgb-core/src/lib.rs": {
-    "mtime": 1798558205.4684594,
-    "seen": 1798558969.0677261,
-    "ast_hash": "2896c63efde4e19f761f30bc8bbc855e",
+    "mtime": 1798559999.4228435,
+    "seen": 1798560431.9860923,
+    "ast_hash": "6764328b3400e6f384ebf0a6ce6fa0d2",
     "semantic_hash": ""
   },
   "crates/rrgb-core/src/model.rs": {
-    "mtime": 1798558205.5676444,
-    "seen": 1798558969.067727,
-    "ast_hash": "0553ca7ca7cb0dd2876ca52763211ecb",
+    "mtime": 1798559999.7317655,
+    "seen": 1798560431.9860933,
+    "ast_hash": "ad98b6ddfe49c77c7bbe91a620115429",
     "semantic_hash": ""
   },
   "crates/rrgb-daemon/Cargo.toml": {
-    "mtime": 1798558507.828952,
-    "seen": 1798558969.0677278,
-    "ast_hash": "8b887c47a6c903871eb24c1ce85cc262",
+    "mtime": 1798559950.4145665,
+    "seen": 1798560431.9860957,
+    "ast_hash": "9c7e44dcfaba165317338e84809db8f8",
     "semantic_hash": ""
   },
   "crates/rrgb-daemon/src/ipc_server.rs": {
-    "mtime": 1798558508.1269567,
-    "seen": 1798558969.0677283,
-    "ast_hash": "4fc16e61411d24dc58698820dd1453e7",
+    "mtime": 1798560263.9419196,
+    "seen": 1798560431.9860966,
+    "ast_hash": "2da82fee1028cf96dc5f232b65733c21",
     "semantic_hash": ""
   },
   "crates/rrgb-daemon/src/main.rs": {
-    "mtime": 1798558508.3183136,
-    "seen": 1798558969.0677295,
-    "ast_hash": "3bf0a6cee86e5ba38f8f990cf4ec4246",
+    "mtime": 1798560264.16657,
+    "seen": 1798560431.9860976,
+    "ast_hash": "7b49f30c4fa4c7a3d0f36dd1c558110f",
     "semantic_hash": ""
   },
   "crates/rrgb-daemon/src/supervisor.rs": {
-    "mtime": 1798558694.2702818,
-    "seen": 1798558969.0677302,
-    "ast_hash": "d2d072e66b3bd1d8a85242ce26926766",
+    "mtime": 1798560263.834478,
+    "seen": 1798560431.9860988,
+    "ast_hash": "a1a081022100cef8cd9d77578e0b2315",
     "semantic_hash": ""
   },
   "crates/rrgb-daemon/src/tray.rs": {
-    "mtime": 1798558508.2223952,
-    "seen": 1798558969.0677311,
-    "ast_hash": "f73d85df676200cea4592b0d83155987",
+    "mtime": 1798560264.0468466,
+    "seen": 1798560431.9860997,
+    "ast_hash": "9291def752826a5baf4ca668794c6acd",
     "semantic_hash": ""
   },
   "crates/rrgb-daemon/src/win_sys.rs": {
     "mtime": 1798558507.926654,
     "seen": 1798558969.0677319,
     "ast_hash": "893e545ff81f1d214fe7dfaf7446ecfc",
-    "semantic_hash": ""
-  },
-  "crates/rrgb-plugin-host/Cargo.toml": {
-    "mtime": 1798559359.0614743,
-    "seen": 1798559487.855444,
-    "ast_hash": "80ead55de480be4d34d740efb10cb0a6",
-    "semantic_hash": ""
-  },
-  "crates/rrgb-plugin-host/examples/scan_smoke.rs": {
-    "mtime": 1798559407.3348925,
-    "seen": 1798559487.8554451,
-    "ast_hash": "4c3b8c67640aaa66996bfaa74b1bf016",
-    "semantic_hash": ""
-  },
-  "crates/rrgb-plugin-host/src/builtin_modules.rs": {
-    "mtime": 1798559359.1771533,
-    "seen": 1798559487.855446,
-    "ast_hash": "8609c1035648dbeb943d2b44045ee284",
-    "semantic_hash": ""
-  },
-  "crates/rrgb-plugin-host/src/discovery.rs": {
-    "mtime": 1798558735.814971,
-    "seen": 1798558969.067735,
-    "ast_hash": "14d4b0c6f99c5b345aec993ef0a11151",
-    "semantic_hash": ""
-  },
-  "crates/rrgb-plugin-host/src/hid.rs": {
-    "mtime": 1798558378.0977314,
-    "seen": 1798558969.067736,
-    "ast_hash": "0a4d95b428e26c71db657bdbe069268d",
-    "semantic_hash": ""
-  },
-  "crates/rrgb-plugin-host/src/lib.rs": {
-    "mtime": 1798558735.6945918,
-    "seen": 1798558969.0677369,
-    "ast_hash": "7bbc48487339b864824c375512868b97",
-    "semantic_hash": ""
-  },
-  "crates/rrgb-plugin-host/src/runtime.rs": {
-    "mtime": 1798559430.2826376,
-    "seen": 1798559487.8554504,
-    "ast_hash": "cfa962dd6385067e2741918f19d7cfb2",
     "semantic_hash": ""
   },
   "crates/rrgb-ui/Cargo.toml": {
@@ -138,15 +96,15 @@
     "semantic_hash": ""
   },
   "crates/rrgb-ui/src/main.rs": {
-    "mtime": 1798558829.4616375,
-    "seen": 1798558969.0677402,
-    "ast_hash": "505629eff10af5f046aab03e082a541a",
+    "mtime": 1798560325.017767,
+    "seen": 1798560431.9861166,
+    "ast_hash": "98a1b03791259271ff65c7fbd2bd37f8",
     "semantic_hash": ""
   },
   "crates/rrgb-ui/src/views/devices.rs": {
-    "mtime": 1798558829.0469258,
-    "seen": 1798558969.067741,
-    "ast_hash": "b0da7c3395d6d3205e2500ebb30448d2",
+    "mtime": 1798560324.7161057,
+    "seen": 1798560431.9861183,
+    "ast_hash": "158e5a079c36aa8a6c2889d2a6683e8d",
     "semantic_hash": ""
   },
   "crates/rrgb-ui/src/views/effects.rs": {
@@ -162,15 +120,15 @@
     "semantic_hash": ""
   },
   "crates/rrgb-ui/src/views/mod.rs": {
-    "mtime": 1798558828.9406157,
-    "seen": 1798558969.0677435,
-    "ast_hash": "1c9136fc449bcd1aa98c4ed27bfd14f6",
+    "mtime": 1798560324.4921603,
+    "seen": 1798560431.9861217,
+    "ast_hash": "aca16d7e9e01aa8d3a452390f9bce50e",
     "semantic_hash": ""
   },
   "crates/rrgb-ui/src/views/settings.rs": {
-    "mtime": 1798558829.3627248,
-    "seen": 1798558969.067744,
-    "ast_hash": "4a1b201242e3dbb2610a13cb5ab03999",
+    "mtime": 1798560324.8360968,
+    "seen": 1798560431.9861228,
+    "ast_hash": "313d5e0d21f3cbbc2896dfee0fa492cf",
     "semantic_hash": ""
   },
   "openspec/changes/core-rgb-engine/.openspec.yaml": {
@@ -185,24 +143,6 @@
     "ast_hash": "8b9817a3753228dcb18615b01315a13f",
     "semantic_hash": ""
   },
-  "plugins/samples/components/sample_16led_fan.json": {
-    "mtime": 1798558378.603936,
-    "seen": 1798558969.0677466,
-    "ast_hash": "4b13cf14726f8e6cb6d7c78d6068571f",
-    "semantic_hash": ""
-  },
-  "plugins/samples/sample_channel_controller.js": {
-    "mtime": 1798558378.499504,
-    "seen": 1798558969.0677476,
-    "ast_hash": "895b7c26cee770f77507e606e7a59f6c",
-    "semantic_hash": ""
-  },
-  "plugins/samples/sample_hid_keyboard.js": {
-    "mtime": 1798558378.403982,
-    "seen": 1798558969.0677483,
-    "ast_hash": "62fb88bd49ae6473702eabccca5a6364",
-    "semantic_hash": ""
-  },
   "AGENTS.md": {
     "mtime": 1798556037.606008,
     "seen": 1798558969.0677493,
@@ -210,9 +150,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1798558955.895636,
-    "seen": 1798558969.0677502,
-    "ast_hash": "a7bcb8d1a380fdb39ea4281267f83cfd",
+    "mtime": 1798560390.6477396,
+    "seen": 1798560431.9861283,
+    "ast_hash": "88fec4727a8aa69ee4f5fc75bab05403",
     "semantic_hash": ""
   },
   "openspec/changes/core-rgb-engine/design.md": {
@@ -255,6 +195,168 @@
     "mtime": 1798558955.9932656,
     "seen": 1798558969.0677557,
     "ast_hash": "e6927a31e12e5979c9a861e5d3e0aaa3",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-cooling/Cargo.toml": {
+    "mtime": 1798560263.714903,
+    "seen": 1798560431.986075,
+    "ast_hash": "2fbdb93e1f9455b3cda0118d37d92331",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-cooling/src/curve.rs": {
+    "mtime": 1798560181.149721,
+    "seen": 1798560431.9860775,
+    "ast_hash": "6f1ecfa1e35bd7eeb2043098050a2e3e",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-cooling/src/lib.rs": {
+    "mtime": 1798560180.9326541,
+    "seen": 1798560431.9860787,
+    "ast_hash": "992a88907cd2dc4131fd20db3ed04aeb",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-cooling/src/nvapi.rs": {
+    "mtime": 1798560181.258471,
+    "seen": 1798560431.98608,
+    "ast_hash": "796db94b5f161e778d93cd3a94cd0202",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-cooling/src/pawnio.rs": {
+    "mtime": 1798560181.0479555,
+    "seen": 1798560431.9860811,
+    "ast_hash": "7f60a3356ee97b0943ba24fb2208b244",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-core/src/cooling.rs": {
+    "mtime": 1798559999.523598,
+    "seen": 1798560431.9860885,
+    "ast_hash": "fa02cb803d8b1b063accd504c1d3d3a9",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-core/src/presets.rs": {
+    "mtime": 1798559999.6323705,
+    "seen": 1798560431.9860942,
+    "ast_hash": "b31d6046f9d00632ae377101d98f1017",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/Cargo.toml": {
+    "mtime": 1798560263.60778,
+    "seen": 1798560431.9861019,
+    "ast_hash": "2e613674268233b1acfa72ffe3a222fa",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/driver.rs": {
+    "mtime": 1798560046.4758713,
+    "seen": 1798560431.9861028,
+    "ast_hash": "681b280b8c14db3f017ff62edeb17f0f",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/hid.rs": {
+    "mtime": 1798560046.3684993,
+    "seen": 1798560431.9861038,
+    "ast_hash": "31fefc29924e755d925a97c4dbdd247b",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/lib.rs": {
+    "mtime": 1798560046.247675,
+    "seen": 1798560431.9861052,
+    "ast_hash": "f10e5fbb5d945782ab8303598dedb828",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/vendors/asus_aura.rs": {
+    "mtime": 1798560140.538743,
+    "seen": 1798560431.9861062,
+    "ast_hash": "b67081af9b0d51904446a0d1c719fc09",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/vendors/corsair_commander_core.rs": {
+    "mtime": 1798560140.639307,
+    "seen": 1798560431.986107,
+    "ast_hash": "45974fb6e99600121b24d22bb42661b3",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/vendors/corsair_node.rs": {
+    "mtime": 1798560140.748515,
+    "seen": 1798560431.9861078,
+    "ast_hash": "040de45e04cbfdfb30328892c9a8d313",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/vendors/lian_li.rs": {
+    "mtime": 1798560140.9664044,
+    "seen": 1798560431.986109,
+    "ast_hash": "ce7666e4b1d12cab32d8219718a28f84",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/vendors/logitech.rs": {
+    "mtime": 1798560141.1917872,
+    "seen": 1798560431.9861097,
+    "ast_hash": "e57e00bc06b41ed9a61ccd2dcd1c11a5",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/vendors/mod.rs": {
+    "mtime": 1798560046.5972686,
+    "seen": 1798560431.9861107,
+    "ast_hash": "85be0eb15ef57ed04b4515bd0bad5328",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/vendors/nzxt.rs": {
+    "mtime": 1798560140.8552237,
+    "seen": 1798560431.9861114,
+    "ast_hash": "6546eac40347dc25e6861584e8b82a91",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/vendors/razer.rs": {
+    "mtime": 1798560141.087188,
+    "seen": 1798560431.9861126,
+    "ast_hash": "1b39348bcfa86f61b87e6cacbcdaad2a",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-drivers/src/vendors/wled.rs": {
+    "mtime": 1798560141.3073854,
+    "seen": 1798560431.9861133,
+    "ast_hash": "d99d8a62a14e5ac0733dd157300e8dbe",
+    "semantic_hash": ""
+  },
+  "crates/rrgb-ui/src/views/cooling.rs": {
+    "mtime": 1798560390.2751665,
+    "seen": 1798560431.9861174,
+    "ast_hash": "0bf84a94f60b26b8b7c0926e6a28cb05",
+    "semantic_hash": ""
+  },
+  "openspec/changes/native-drivers-and-fan-control/.openspec.yaml": {
+    "mtime": 1798559864.7439857,
+    "seen": 1798560431.986125,
+    "ast_hash": "2b816b8f4d7dfbb32b92081d9e130aff",
+    "semantic_hash": ""
+  },
+  "openspec/changes/native-drivers-and-fan-control/design.md": {
+    "mtime": 1798559929.3857605,
+    "seen": 1798560431.9861374,
+    "ast_hash": "91db3301bc10a946721cb40739396131",
+    "semantic_hash": ""
+  },
+  "openspec/changes/native-drivers-and-fan-control/proposal.md": {
+    "mtime": 1798559929.075647,
+    "seen": 1798560431.986138,
+    "ast_hash": "244cad173cba94db7698e3e9111c3986",
+    "semantic_hash": ""
+  },
+  "openspec/changes/native-drivers-and-fan-control/specs/fan-control/spec.md": {
+    "mtime": 1798559929.2873554,
+    "seen": 1798560431.986139,
+    "ast_hash": "4eed374a7ee5a9646635b4cb41bff765",
+    "semantic_hash": ""
+  },
+  "openspec/changes/native-drivers-and-fan-control/specs/native-drivers/spec.md": {
+    "mtime": 1798559929.1684089,
+    "seen": 1798560431.98614,
+    "ast_hash": "c8acf9bfe3f3c87fd7cd25c52fa1f8fd",
+    "semantic_hash": ""
+  },
+  "openspec/changes/native-drivers-and-fan-control/tasks.md": {
+    "mtime": 1798560390.525481,
+    "seen": 1798560431.9861407,
+    "ast_hash": "4b49ca9abd365780f7dfa1ff7494576d",
     "semantic_hash": ""
   }
 }

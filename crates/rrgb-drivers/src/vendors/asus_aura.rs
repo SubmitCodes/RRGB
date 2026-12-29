@@ -20,6 +20,15 @@ const CMD_DIRECT: u8 = 0x40;
 const CMD_FIRMWARE: u8 = 0x82;
 const CMD_CONFIG: u8 = 0xB0;
 
+// ASUS Aura config table indices (0xEC 0xB0 response)
+const CFG_ARGB_CHANNELS: usize = 6;
+const CFG_MAINBOARD_TOTAL_LEDS: usize = 31;
+const CFG_12V_HEADERS: usize = 33;
+
+// In 0xEC 0x40 Direct Mode, mainboard + 12V headers live on direct channel 4 (commit 0x84),
+// while 5V ARGB headers live on direct channels 0, 1, 2... (commit 0x80 | ch).
+const DIRECT_MAINBOARD_CHANNEL: u8 = 0x04;
+
 pub fn driver_info() -> BuiltInDriverInfo {
     BuiltInDriverInfo {
         id: "asus-aura-usb".into(),
@@ -43,7 +52,7 @@ pub fn create(ep: &HidEndpointInfo, conn: Box<dyn HidConnection>) -> MatchedDriv
             property: "MainboardOrder".into(),
             group: "lighting".into(),
             label: "Mainboard Color Order".into(),
-            description: "RGB byte order for onboard motherboard zones".into(),
+            description: "RGB byte order for onboard motherboard zones (ROG logo / VRM)".into(),
             param_type: "combobox".into(),
             min: None,
             max: None,
@@ -82,7 +91,8 @@ pub fn create(ep: &HidEndpointInfo, conn: Box<dyn HidConnection>) -> MatchedDriv
             conn,
             ep: ep.clone(),
             firmware: String::new(),
-            mainboard_leds: 6,
+            mainboard_leds: 4,
+            rgb_12v_headers: 1,
             argb_channels: 3,
         }),
         default_placement: LayoutPlacement {
@@ -106,17 +116,25 @@ pub struct AsusAuraDriver {
     ep: HidEndpointInfo,
     firmware: String,
     mainboard_leds: usize,
+    rgb_12v_headers: usize,
     argb_channels: usize,
 }
 
 impl AsusAuraDriver {
-    fn set_channel_direct(&mut self, channel: u8) -> Result<()> {
-        self.conn
-            .write_report(&[CMD_PREFIX, CMD_SET_MODE, channel, 0x00, 0x00, 0xFF], PACKET_SIZE)?;
+    fn set_channel_direct(&mut self, mode_channel: u8) -> Result<()> {
+        self.conn.write_report(
+            &[CMD_PREFIX, CMD_SET_MODE, mode_channel, 0x00, 0x00, 0xFF],
+            PACKET_SIZE,
+        )?;
         Ok(())
     }
 
-    fn send_channel_leds(&mut self, channel: u8, leds: &[Rgb], order: ColorOrder) -> Result<()> {
+    fn send_direct_channel(
+        &mut self,
+        direct_channel: u8,
+        leds: &[Rgb],
+        order: ColorOrder,
+    ) -> Result<()> {
         if leds.is_empty() {
             return Ok(());
         }
@@ -127,7 +145,7 @@ impl AsusAuraDriver {
             pkt.extend_from_slice(&[
                 CMD_PREFIX,
                 CMD_DIRECT,
-                channel,
+                direct_channel,
                 offset as u8,
                 chunk as u8,
             ]);
@@ -137,14 +155,17 @@ impl AsusAuraDriver {
             self.conn.write_report(&pkt, PACKET_SIZE)?;
             offset += chunk;
         }
-        // Commit frame to LEDs
         self.conn
-            .write_report(&[CMD_PREFIX, CMD_DIRECT, 0x80 | channel], PACKET_SIZE)?;
+            .write_report(&[CMD_PREFIX, CMD_DIRECT, 0x80 | direct_channel], PACKET_SIZE)?;
         Ok(())
     }
 
+    fn total_mainboard_and_12v_leds(&self) -> usize {
+        (self.mainboard_leds + self.rgb_12v_headers).max(1)
+    }
+
     fn mainboard_positions(&self) -> Vec<[f32; 2]> {
-        (0..self.mainboard_leds)
+        (0..self.total_mainboard_and_12v_leds())
             .map(|i| [i as f32, 0.0])
             .collect()
     }
@@ -163,9 +184,10 @@ impl HardwareDriver for AsusAuraDriver {
                     .take_while(|&&b| b != 0)
                     .map(|&b| b as char)
                     .collect();
-                if !s.is_empty() {
-                    self.firmware = s.clone();
-                    ctx.log(format!("ASUS Aura firmware: {s}"));
+                let trimmed = s.trim().to_string();
+                if !trimmed.is_empty() {
+                    self.firmware = trimmed.clone();
+                    ctx.log(format!("ASUS Aura firmware: {trimmed}"));
                 }
             }
         }
@@ -173,23 +195,28 @@ impl HardwareDriver for AsusAuraDriver {
         // Query hardware config table (0xEC 0xB0)
         let _ = self.conn.write_report(&[CMD_PREFIX, CMD_CONFIG], PACKET_SIZE);
         if let Ok(cfg) = self.conn.read_report(PACKET_SIZE, 100) {
-            if cfg.len() >= 32 && cfg[0] == CMD_PREFIX && cfg[1] == 0x30 {
-                let onboard = (cfg[6] as usize).clamp(1, 20);
-                let argb = (cfg[27] as usize).min(6);
-                self.mainboard_leds = onboard;
+            if cfg.len() > CFG_12V_HEADERS && cfg[0] == CMD_PREFIX && cfg[1] == 0x30 {
+                let argb = (cfg[CFG_ARGB_CHANNELS] as usize).min(6);
+                let total_mb = (cfg[CFG_MAINBOARD_TOTAL_LEDS] as usize).min(20);
+                let headers_12v = (cfg[CFG_12V_HEADERS] as usize).min(4);
+                let onboard = total_mb.saturating_sub(headers_12v).max(1);
+
                 self.argb_channels = argb.max(1);
+                self.mainboard_leds = onboard;
+                self.rgb_12v_headers = headers_12v;
                 ctx.log(format!(
-                    "Config table parsed: {} onboard LEDs, {} ARGB headers",
-                    self.mainboard_leds, self.argb_channels
+                    "Config table parsed: {} onboard LEDs, {} 12V headers, {} ARGB headers",
+                    self.mainboard_leds, self.rgb_12v_headers, self.argb_channels
                 ));
             }
         }
 
-        // Disable Gen2 auto-mode so direct per-LED control works cleanly
+        // Disable Gen2 auto-mode so Gen1 direct per-LED frames work cleanly
         let _ = self
             .conn
             .write_report(&[CMD_PREFIX, 0x52, 0x53, 0x00, 0x01], PACKET_SIZE);
 
+        // SetMode channel 0 = Mainboard + 12V, channels 1..=argb_channels = 5V ARGB headers
         self.set_channel_direct(0)?;
         ctx.channel_specs.clear();
         for ch in 1..=self.argb_channels {
@@ -210,23 +237,26 @@ impl HardwareDriver for AsusAuraDriver {
     ) -> Result<()> {
         let mb_order = ctx.color_order("MainboardOrder", ColorOrder::Rgb);
         let argb_order = ctx.color_order("ArgbOrder", ColorOrder::Rgb);
-        let size = [self.mainboard_leds.max(1) as u32, 1];
+        let total_mb = self.total_mainboard_and_12v_leds();
+        let size = [total_mb as u32, 1];
 
         let mb_leds: Vec<Rgb> = if let Some(forced) = ctx.forced_color() {
-            vec![forced.scale(brightness); self.mainboard_leds]
+            vec![forced.scale(brightness); total_mb]
         } else {
             self.mainboard_positions()
                 .into_iter()
                 .map(|pos| frame.sample_device_led(&ctx.placement, size, pos, brightness))
                 .collect()
         };
-        self.send_channel_leds(0, &mb_leds, mb_order)?;
+        // Mainboard onboard LEDs (ROG Eye / VRM) + 12V headers live on direct channel 4 (commit 0x84)
+        self.send_direct_channel(DIRECT_MAINBOARD_CHANNEL, &mb_leds, mb_order)?;
 
-        for ch in 1..=self.argb_channels {
-            let name = format!("ARGB Header {ch}");
+        // 5V ARGB headers live on direct channels 0, 1, 2... (commit 0x80 | ch)
+        for ch in 0..self.argb_channels {
+            let name = format!("ARGB Header {}", ch + 1);
             let leds = ctx.sample_channel_leds(&name, frame, brightness, None);
             if !leds.is_empty() {
-                self.send_channel_leds(ch as u8, &leds, argb_order)?;
+                self.send_direct_channel(ch as u8, &leds, argb_order)?;
             }
         }
         Ok(())
@@ -236,12 +266,16 @@ impl HardwareDriver for AsusAuraDriver {
         let color = ctx.shutdown_color(suspending);
         let mb_order = ctx.color_order("MainboardOrder", ColorOrder::Rgb);
         let argb_order = ctx.color_order("ArgbOrder", ColorOrder::Rgb);
-        let _ = self.send_channel_leds(0, &vec![color; self.mainboard_leds], mb_order);
-        for ch in 1..=self.argb_channels {
-            let name = format!("ARGB Header {ch}");
+        let _ = self.send_direct_channel(
+            DIRECT_MAINBOARD_CHANNEL,
+            &vec![color; self.total_mainboard_and_12v_leds()],
+            mb_order,
+        );
+        for ch in 0..self.argb_channels {
+            let name = format!("ARGB Header {}", ch + 1);
             let count = ctx.channel_led_count(&name) as usize;
             if count > 0 {
-                let _ = self.send_channel_leds(ch as u8, &vec![color; count], argb_order);
+                let _ = self.send_direct_channel(ch as u8, &vec![color; count], argb_order);
             }
         }
         Ok(())
@@ -255,9 +289,12 @@ impl HardwareDriver for AsusAuraDriver {
         status: DeviceStatus,
     ) -> DeviceSnapshot {
         let led_positions = self.mainboard_positions();
-        let led_names = (1..=self.mainboard_leds)
-            .map(|i| format!("Mainboard Zone {i}"))
+        let mut led_names: Vec<String> = (1..=self.mainboard_leds)
+            .map(|i| format!("Onboard Zone {i}"))
             .collect();
+        for i in 1..=self.rgb_12v_headers {
+            led_names.push(format!("12V RGB Header {i}"));
+        }
         let name = if self.firmware.is_empty() {
             "ASUS Aura Motherboard".into()
         } else {
@@ -271,7 +308,7 @@ impl HardwareDriver for AsusAuraDriver {
             vendor_id: self.ep.vendor_id,
             product_id: self.ep.product_id,
             device_type: "motherboard".into(),
-            size: [self.mainboard_leds.max(1) as u32, 1],
+            size: [self.total_mainboard_and_12v_leds() as u32, 1],
             led_names,
             led_positions,
             placement: ctx.placement.clone(),
@@ -297,7 +334,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn asus_aura_initializes_and_streams_direct_rgb() {
+    fn asus_aura_streams_mainboard_rog_eye_on_direct_channel_4() {
         let ep = HidEndpointInfo {
             path: "mock://asus".into(),
             vendor_id: 0x0B05,
@@ -328,7 +365,10 @@ mod tests {
         matched.driver.render(&frame, 1.0, &ctx).unwrap();
 
         let writes = &traffic.lock().unwrap().writes;
-        assert!(writes.iter().any(|p| p[0] == 0xEC && p[1] == 0x40 && p[2] == 0x00 && p[5..8] == [10, 20, 30]));
-        assert!(writes.iter().any(|p| p[0] == 0xEC && p[1] == 0x40 && p[2] == 0x80));
+        // Mainboard onboard LEDs (ROG Eye) MUST target direct channel 0x04 and commit 0x84
+        assert!(writes
+            .iter()
+            .any(|p| p[0] == 0xEC && p[1] == 0x40 && p[2] == 0x04 && p[5..8] == [10, 20, 30]));
+        assert!(writes.iter().any(|p| p[0] == 0xEC && p[1] == 0x40 && p[2] == 0x84));
     }
 }

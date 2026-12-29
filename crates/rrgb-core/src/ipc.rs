@@ -1,5 +1,5 @@
 use crate::config::{AppConfig, WledHostConfig};
-use crate::cooling::{CoolingSnapshot, FanControlMode, FanCurveConfig};
+use crate::cooling::{CoolingSnapshot, FanControlMode, FanCurveConfig, FanSettings};
 use crate::effects::EffectConfig;
 use crate::model::{
     BuiltInDriverInfo, ComponentDef, DaemonMetrics, DeviceSnapshot, LayoutPlacement, ParamValue,
@@ -58,8 +58,18 @@ pub enum IpcRequest {
         fan_id: String,
         mode: FanControlMode,
     },
+    ApplyFanModeToAll(FanControlMode),
     UpsertFanCurve(FanCurveConfig),
     DeleteFanCurve(String),
+    SetActiveCoolingProfile(String),
+    CreateCoolingProfile(String),
+    DeleteCoolingProfile(String),
+    UpdateFanSettings {
+        fan_id: String,
+        settings: FanSettings,
+    },
+    ApplyFanAccentToAll(String),
+    CalibrateFan(String),
     SetWledHosts(Vec<WledHostConfig>),
     RescanDevices,
     GetPreviewFrame {

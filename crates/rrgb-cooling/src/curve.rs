@@ -1,7 +1,7 @@
-use rrgb_core::{FanCurveConfig, SensorAggregation, SensorKind, SensorReading};
+use rrgb_core::{FanCurveConfig, FanSettings, SensorAggregation, SensorKind, SensorReading};
 use std::collections::HashMap;
 
-/// Evaluates custom multi-point fan curves with mixed sensors, hysteresis, and ramp smoothing.
+/// Evaluates custom multi-point fan curves with mixed sensors, hysteresis, offsets, and ramp smoothing.
 #[derive(Default)]
 pub struct FanCurveEngine {
     last_temp: HashMap<String, f32>,
@@ -18,18 +18,18 @@ impl FanCurveEngine {
         self.last_duty.remove(fan_id);
     }
 
-    /// Compute the next smoothed target duty cycle (`0.0..=100.0`) for `fan_id`.
+    /// Compute the next smoothed target duty cycle (`0.0..=100.0`) and effective sensor temp.
     pub fn evaluate(
         &mut self,
         fan_id: &str,
         curve: &FanCurveConfig,
+        settings: &FanSettings,
         sensors: &[SensorReading],
         dt_secs: f32,
-    ) -> Option<f32> {
-        let raw_temp = aggregate_temperature(curve, sensors)?;
+    ) -> Option<(f32, f32, String)> {
+        let (base_temp, sensor_label) = aggregate_temperature(curve, sensors)?;
+        let raw_temp = (base_temp + settings.temp_offset_c).clamp(0.0, 120.0);
 
-        // Hysteresis: always respond immediately on rising temperature for safety,
-        // hold steady when cooling down until temperature drops by `hysteresis_c`.
         let effective_temp = match self.last_temp.get(fan_id).copied() {
             None => {
                 self.last_temp.insert(fan_id.to_string(), raw_temp);
@@ -46,9 +46,12 @@ impl FanCurveEngine {
             }
         };
 
-        let target = curve.sample_duty(effective_temp);
-        let dt = dt_secs.clamp(0.05, 5.0);
+        let mut target = (curve.sample_duty(effective_temp) + settings.speed_offset_pct).clamp(0.0, 100.0);
+        if target > 0.0 && target < settings.start_speed_pct {
+            target = settings.start_speed_pct.clamp(0.0, 100.0);
+        }
 
+        let dt = dt_secs.clamp(0.05, 5.0);
         let next = match self.last_duty.get(fan_id).copied() {
             None => target,
             Some(prev) => {
@@ -64,41 +67,51 @@ impl FanCurveEngine {
         .clamp(0.0, 100.0);
 
         self.last_duty.insert(fan_id.to_string(), next);
-        Some(next)
+        Some((next, raw_temp, sensor_label))
     }
 }
 
-fn aggregate_temperature(curve: &FanCurveConfig, sensors: &[SensorReading]) -> Option<f32> {
-    let temps: Vec<f32> = if curve.sensor_ids.is_empty() {
+pub fn aggregate_temperature(
+    curve: &FanCurveConfig,
+    sensors: &[SensorReading],
+) -> Option<(f32, String)> {
+    let matched: Vec<&SensorReading> = if curve.sensor_ids.is_empty() {
         sensors
             .iter()
             .filter(|s| s.kind == SensorKind::Temperature)
-            .map(|s| s.value)
             .collect()
     } else {
         sensors
             .iter()
             .filter(|s| s.kind == SensorKind::Temperature && curve.sensor_ids.contains(&s.id))
-            .map(|s| s.value)
             .collect()
     };
 
-    if temps.is_empty() {
+    if matched.is_empty() {
         return None;
     }
-    match curve.aggregation {
-        SensorAggregation::Max => temps.into_iter().reduce(f32::max),
-        SensorAggregation::Average => {
-            let n = temps.len() as f32;
-            Some(temps.into_iter().sum::<f32>() / n)
+    let label = if matched.len() == 1 {
+        matched[0].name.clone()
+    } else {
+        match curve.aggregation {
+            SensorAggregation::Max => "Max Sensor".into(),
+            SensorAggregation::Average => "Avg Sensors".into(),
         }
-    }
+    };
+    let val = match curve.aggregation {
+        SensorAggregation::Max => matched.iter().map(|s| s.value).reduce(f32::max)?,
+        SensorAggregation::Average => {
+            let n = matched.len() as f32;
+            matched.iter().map(|s| s.value).sum::<f32>() / n
+        }
+    };
+    Some((val, label))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rrgb_core::CurvePoint;
+    use rrgb_core::{CurvePoint, CurveType};
 
     fn temp_sensor(id: &str, val: f32) -> SensorReading {
         SensorReading {
@@ -108,6 +121,9 @@ mod tests {
             kind: SensorKind::Temperature,
             value: val,
             unit: "C".into(),
+            min_val: val,
+            max_val: val,
+            history: vec![val],
         }
     }
 
@@ -118,6 +134,7 @@ mod tests {
             name: "Test".into(),
             sensor_ids: vec!["gpu".into(), "coolant".into()],
             aggregation: SensorAggregation::Max,
+            curve_type: CurveType::Linear,
             points: vec![
                 CurvePoint { temp_c: 30.0, duty_pct: 20.0 },
                 CurvePoint { temp_c: 70.0, duty_pct: 100.0 },
@@ -126,29 +143,53 @@ mod tests {
             ramp_up_pct_per_sec: 10.0,
             ramp_down_pct_per_sec: 5.0,
         };
+        let settings = FanSettings {
+            start_speed_pct: 0.0,
+            ..Default::default()
+        };
         let mut engine = FanCurveEngine::new();
 
-        // Initial reading: max(50, 35) = 50C -> 60%
-        let d0 = engine
-            .evaluate("f1", &curve, &[temp_sensor("gpu", 50.0), temp_sensor("coolant", 35.0)], 1.0)
+        let (d0, _, _) = engine
+            .evaluate(
+                "f1",
+                &curve,
+                &settings,
+                &[temp_sensor("gpu", 50.0), temp_sensor("coolant", 35.0)],
+                1.0,
+            )
             .unwrap();
         assert!((d0 - 60.0).abs() < 0.01);
 
-        // Small drop by 2C (< 3C hysteresis) holds steady at 60%
-        let d1 = engine
-            .evaluate("f1", &curve, &[temp_sensor("gpu", 48.0), temp_sensor("coolant", 35.0)], 1.0)
+        let (d1, _, _) = engine
+            .evaluate(
+                "f1",
+                &curve,
+                &settings,
+                &[temp_sensor("gpu", 48.0), temp_sensor("coolant", 35.0)],
+                1.0,
+            )
             .unwrap();
         assert!((d1 - 60.0).abs() < 0.01);
 
-        // Jump to 70C (target 100%), smoothed at +10%/s over 1s -> 70%
-        let d2 = engine
-            .evaluate("f1", &curve, &[temp_sensor("gpu", 70.0), temp_sensor("coolant", 35.0)], 1.0)
+        let (d2, _, _) = engine
+            .evaluate(
+                "f1",
+                &curve,
+                &settings,
+                &[temp_sensor("gpu", 70.0), temp_sensor("coolant", 35.0)],
+                1.0,
+            )
             .unwrap();
         assert!((d2 - 70.0).abs() < 0.01);
 
-        // Drop to 30C (> 3C hysteresis, target 20%), smoothed at -5%/s over 1s -> 65%
-        let d3 = engine
-            .evaluate("f1", &curve, &[temp_sensor("gpu", 30.0), temp_sensor("coolant", 30.0)], 1.0)
+        let (d3, _, _) = engine
+            .evaluate(
+                "f1",
+                &curve,
+                &settings,
+                &[temp_sensor("gpu", 30.0), temp_sensor("coolant", 30.0)],
+                1.0,
+            )
             .unwrap();
         assert!((d3 - 65.0).abs() < 0.01);
     }

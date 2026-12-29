@@ -115,6 +115,12 @@ impl HardwareDriver for NzxtHubDriver {
                 target_duty_pct: self.duties[i],
                 mode: FanControlMode::Auto,
                 controllable: true,
+                active_sensor_name: None,
+                active_sensor_temp: None,
+                rpm_history: Vec::new(),
+                calibrating: false,
+                calibration_stage: None,
+                settings: Default::default(),
             });
         }
         tel

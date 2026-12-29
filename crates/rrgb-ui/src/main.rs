@@ -19,6 +19,7 @@ enum ActiveTab {
     Layout,
     Effects,
     Cooling,
+    Monitoring,
     Settings,
 }
 
@@ -103,7 +104,7 @@ impl eframe::App for RrgbApp {
 
         egui::SidePanel::left("nav_rail")
             .resizable(false)
-            .exact_width(152.0)
+            .exact_width(156.0)
             .show(ctx, |ui| {
                 ui.add_space(8.0);
                 ui.label(RichText::new("RRGB").strong().size(20.0));
@@ -116,12 +117,13 @@ impl eframe::App for RrgbApp {
                     (ActiveTab::Devices, "Devices"),
                     (ActiveTab::Layout, "Layout Canvas"),
                     (ActiveTab::Effects, "Effects"),
-                    (ActiveTab::Cooling, "Cooling & Fans"),
+                    (ActiveTab::Cooling, "Cooling"),
+                    (ActiveTab::Monitoring, "Monitoring"),
                     (ActiveTab::Settings, "Settings"),
                 ] {
                     if ui
                         .add_sized(
-                            [136.0, 28.0],
+                            [140.0, 28.0],
                             egui::SelectableLabel::new(self.tab == tab, label),
                         )
                         .clicked()
@@ -211,12 +213,14 @@ impl eframe::App for RrgbApp {
                         &mut needs_refresh,
                     ),
                     ActiveTab::Cooling => views::cooling::show(
+                        ctx,
                         ui,
                         &state_snapshot,
                         &mut self.cooling_view,
                         &mut self.client,
                         &mut needs_refresh,
                     ),
+                    ActiveTab::Monitoring => views::monitoring::show(ui, &state_snapshot),
                     ActiveTab::Settings => views::settings::show(
                         ui,
                         &state_snapshot,
@@ -249,8 +253,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RRGB")
-            .with_inner_size([1060.0, 680.0])
-            .with_min_inner_size([780.0, 500.0]),
+            .with_inner_size([1160.0, 720.0])
+            .with_min_inner_size([820.0, 520.0]),
         ..Default::default()
     };
     eframe::run_native("RRGB", options, Box::new(|_cc| Ok(Box::new(RrgbApp::new()))))

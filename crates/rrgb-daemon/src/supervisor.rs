@@ -1,21 +1,21 @@
 use crate::win_sys::{current_process_rss_bytes, running_process_names};
 use rrgb_cooling::{FanCurveEngine, NvApiBackend, is_pawnio_installed};
 use rrgb_core::{
-    AppConfig, BuiltInEffectRenderer, CanvasFrame, CoolingSnapshot, DaemonMetrics,
-    DaemonStateSnapshot, DeviceSnapshot, DeviceStatus, EffectRenderer, FanControlMode, IpcRequest,
-    IpcResponse, LayoutPlacement, ParamValue, builtin_component_presets,
+    AppConfig, BuiltInEffectRenderer, CanvasFrame, CoolingProfile, CoolingSnapshot, DaemonMetrics,
+    DaemonStateSnapshot, DeviceSnapshot, DeviceStatus, EffectRenderer, FanControlMode, FanSettings,
+    IpcRequest, IpcResponse, LayoutPlacement, ParamValue, SensorKind, builtin_component_presets,
 };
 use rrgb_drivers::driver::MatchedDriver;
-use rrgb_drivers::{
-    CoolingTelemetry, DeviceRuntimeContext, DriverRegistry, HidTransport,
-};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rrgb_drivers::{CoolingTelemetry, DeviceRuntimeContext, DriverRegistry, HidTransport};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
+
+const MAX_HISTORY_SAMPLES: usize = 60;
 
 enum WorkerCommand {
     SetParam {
@@ -48,6 +48,21 @@ struct DeviceWorkerHandle {
     join: Option<thread::JoinHandle<()>>,
 }
 
+#[derive(Debug, Clone)]
+struct CalibrationJob {
+    phase: CalibrationPhase,
+    current_duty: f32,
+    ticks_at_step: u8,
+    stall_speed: Option<f32>,
+    start_speed: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CalibrationPhase {
+    FindingStall,
+    FindingStart,
+}
+
 #[derive(Clone)]
 pub struct FrameBroadcast {
     pub frame: Arc<CanvasFrame>,
@@ -60,9 +75,11 @@ pub struct DaemonSupervisor {
     config_path: PathBuf,
     workers: Mutex<HashMap<String, DeviceWorkerHandle>>,
     transport: Arc<dyn HidTransport>,
+    enable_nvapi_rgb: bool,
     frame_tx: watch::Sender<FrameBroadcast>,
     frame_rx: watch::Receiver<FrameBroadcast>,
     cooling_snapshot: RwLock<CoolingSnapshot>,
+    calibrations: Mutex<HashMap<String, CalibrationJob>>,
     actual_fps_x100: AtomicU32,
     running: AtomicBool,
     suspended: AtomicBool,
@@ -75,6 +92,16 @@ impl DaemonSupervisor {
         config_path: PathBuf,
         transport: Arc<dyn HidTransport>,
         shutdown_notify: Arc<tokio::sync::Notify>,
+    ) -> Arc<Self> {
+        Self::new_with_options(config, config_path, transport, shutdown_notify, true)
+    }
+
+    pub fn new_with_options(
+        config: AppConfig,
+        config_path: PathBuf,
+        transport: Arc<dyn HidTransport>,
+        shutdown_notify: Arc<tokio::sync::Notify>,
+        enable_nvapi_rgb: bool,
     ) -> Arc<Self> {
         let mut first_canvas = CanvasFrame::default();
         if !config.paused {
@@ -89,6 +116,8 @@ impl DaemonSupervisor {
         let (frame_tx, frame_rx) = watch::channel(initial_frame);
         let initial_cooling = CoolingSnapshot {
             curves: config.fan_curves.clone(),
+            profiles: config.cooling_profiles.clone(),
+            active_profile_id: config.active_cooling_profile.clone(),
             pawnio_available: is_pawnio_installed(),
             ..Default::default()
         };
@@ -97,9 +126,11 @@ impl DaemonSupervisor {
             config_path,
             workers: Mutex::new(HashMap::new()),
             transport,
+            enable_nvapi_rgb,
             frame_tx,
             frame_rx,
             cooling_snapshot: RwLock::new(initial_cooling),
+            calibrations: Mutex::new(HashMap::new()),
             actual_fps_x100: AtomicU32::new(0),
             running: AtomicBool::new(true),
             suspended: AtomicBool::new(false),
@@ -165,7 +196,7 @@ impl DaemonSupervisor {
             .expect("failed to spawn canvas render thread")
     }
 
-    /// Dedicated 1 Hz cooling telemetry & fan curve control loop with automatic failsafe on exit.
+    /// 1 Hz cooling telemetry, 60s history tracking, calibration, and fan curve control loop.
     pub fn start_cooling_loop(self: &Arc<Self>) -> thread::JoinHandle<()> {
         let sup = Arc::clone(self);
         thread::Builder::new()
@@ -176,6 +207,9 @@ impl DaemonSupervisor {
                 let pawnio_available = is_pawnio_installed();
                 let mut curve_engine = FanCurveEngine::new();
                 let mut last_applied_duty: HashMap<String, Option<f32>> = HashMap::new();
+                let mut sensor_history: HashMap<String, VecDeque<f32>> = HashMap::new();
+                let mut sensor_minmax: HashMap<String, (f32, f32)> = HashMap::new();
+                let mut fan_rpm_history: HashMap<String, VecDeque<u32>> = HashMap::new();
                 let mut last_tick = Instant::now();
 
                 while sup.running.load(Ordering::Relaxed) {
@@ -191,7 +225,6 @@ impl DaemonSupervisor {
                         fans.extend(tel.fans);
                     }
 
-                    // Gather cooling telemetry from USB fan/AIO controllers
                     {
                         let workers = sup.workers.lock().unwrap();
                         for w in workers.values() {
@@ -201,34 +234,163 @@ impl DaemonSupervisor {
                         }
                     }
 
-                    let (curves, fan_modes) = {
+                    // Update 60s sensor history & min/max
+                    for s in &mut sensors {
+                        let hist = sensor_history.entry(s.id.clone()).or_default();
+                        if hist.len() >= MAX_HISTORY_SAMPLES {
+                            hist.pop_front();
+                        }
+                        hist.push_back(s.value);
+                        let mm = sensor_minmax
+                            .entry(s.id.clone())
+                            .or_insert((s.value, s.value));
+                        mm.0 = mm.0.min(s.value);
+                        mm.1 = mm.1.max(s.value);
+                        s.min_val = mm.0;
+                        s.max_val = mm.1;
+                        s.history = hist.iter().copied().collect();
+                    }
+
+                    let (curves, fan_modes, fan_settings_map, profiles, active_profile_id) = {
                         let cfg = sup.config.read().unwrap();
-                        (cfg.fan_curves.clone(), cfg.fan_modes.clone())
+                        (
+                            cfg.fan_curves.clone(),
+                            cfg.active_fan_modes().clone(),
+                            cfg.fan_settings.clone(),
+                            cfg.cooling_profiles.clone(),
+                            cfg.active_cooling_profile.clone(),
+                        )
                     };
+
+                    let default_temp = sensors
+                        .iter()
+                        .find(|s| s.kind == SensorKind::Temperature)
+                        .map(|s| (s.name.clone(), s.value));
 
                     // Evaluate & apply fan duties
                     for fan in &mut fans {
+                        let settings = fan_settings_map
+                            .get(&fan.id)
+                            .cloned()
+                            .unwrap_or_default();
+                        fan.settings = settings.clone();
+
+                        // Record RPM sparkline history
+                        let hist = fan_rpm_history.entry(fan.id.clone()).or_default();
+                        if hist.len() >= MAX_HISTORY_SAMPLES {
+                            hist.pop_front();
+                        }
+                        hist.push_back(fan.rpm.unwrap_or(0));
+                        fan.rpm_history = hist.iter().copied().collect();
+
                         let mode = fan_modes.get(&fan.id).cloned().unwrap_or(FanControlMode::Auto);
                         fan.mode = mode.clone();
                         if !fan.controllable {
                             continue;
                         }
 
-                        let target_duty: Option<f32> = match &mode {
-                            FanControlMode::Auto => {
-                                curve_engine.reset_fan(&fan.id);
-                                None
+                        // Check if this fan is currently calibrating
+                        let mut calibration_duty: Option<f32> = None;
+                        let mut finished_calibration: Option<(f32, f32)> = None;
+                        {
+                            let mut cals = sup.calibrations.lock().unwrap();
+                            if let Some(job) = cals.get_mut(&fan.id) {
+                                fan.calibrating = true;
+                                calibration_duty = Some(job.current_duty);
+                                job.ticks_at_step += 1;
+                                let rpm = fan.rpm.unwrap_or(0);
+                                match job.phase {
+                                    CalibrationPhase::FindingStall => {
+                                        fan.calibration_stage = Some(format!(
+                                            "Detecting stall speed ({:.0}%)",
+                                            job.current_duty
+                                        ));
+                                        if job.ticks_at_step >= 2 {
+                                            job.ticks_at_step = 0;
+                                            if rpm < 120 || job.current_duty <= 0.0 {
+                                                job.stall_speed = Some(job.current_duty);
+                                                job.phase = CalibrationPhase::FindingStart;
+                                                job.current_duty = (job.current_duty + 5.0).min(100.0);
+                                            } else {
+                                                job.current_duty = (job.current_duty - 5.0).max(0.0);
+                                            }
+                                        }
+                                    }
+                                    CalibrationPhase::FindingStart => {
+                                        fan.calibration_stage = Some(format!(
+                                            "Detecting start speed ({:.0}%)",
+                                            job.current_duty
+                                        ));
+                                        if job.ticks_at_step >= 2 {
+                                            job.ticks_at_step = 0;
+                                            if rpm >= 150 || job.current_duty >= 60.0 {
+                                                job.start_speed = Some(job.current_duty);
+                                                finished_calibration = Some((
+                                                    job.start_speed.unwrap_or(20.0),
+                                                    job.stall_speed.unwrap_or(15.0),
+                                                ));
+                                            } else {
+                                                job.current_duty = (job.current_duty + 5.0).min(100.0);
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            FanControlMode::Fixed { duty_pct } => {
-                                curve_engine.reset_fan(&fan.id);
-                                Some(duty_pct.clamp(0.0, 100.0))
+                            if finished_calibration.is_some() {
+                                cals.remove(&fan.id);
                             }
-                            FanControlMode::Curve { curve_id } => curves
-                                .iter()
-                                .find(|c| &c.id == curve_id)
-                                .and_then(|curve| {
-                                    curve_engine.evaluate(&fan.id, curve, &sensors, dt)
-                                }),
+                        }
+
+                        if let Some((start_pct, stall_pct)) = finished_calibration {
+                            let mut cfg = sup.config.write().unwrap();
+                            let entry = cfg.fan_settings.entry(fan.id.clone()).or_default();
+                            entry.start_speed_pct = start_pct;
+                            entry.stall_speed_pct = stall_pct;
+                            let _ = cfg.save_to(&sup.config_path);
+                            fan.calibrating = false;
+                            fan.calibration_stage = None;
+                        }
+
+                        let target_duty: Option<f32> = if let Some(cd) = calibration_duty {
+                            Some(cd)
+                        } else if !settings.manual_enabled {
+                            curve_engine.reset_fan(&fan.id);
+                            if let Some((ref name, val)) = default_temp {
+                                fan.active_sensor_name = Some(name.clone());
+                                fan.active_sensor_temp = Some(val);
+                            }
+                            None
+                        } else {
+                            match &mode {
+                                FanControlMode::Auto => {
+                                    curve_engine.reset_fan(&fan.id);
+                                    if let Some((ref name, val)) = default_temp {
+                                        fan.active_sensor_name = Some(name.clone());
+                                        fan.active_sensor_temp = Some(val);
+                                    }
+                                    None
+                                }
+                                FanControlMode::Fixed { duty_pct } => {
+                                    curve_engine.reset_fan(&fan.id);
+                                    if let Some((ref name, val)) = default_temp {
+                                        fan.active_sensor_name = Some(name.clone());
+                                        fan.active_sensor_temp = Some(val);
+                                    }
+                                    Some((duty_pct + settings.speed_offset_pct).clamp(0.0, 100.0))
+                                }
+                                FanControlMode::Curve { curve_id } => curves
+                                    .iter()
+                                    .find(|c| &c.id == curve_id)
+                                    .and_then(|curve| {
+                                        curve_engine
+                                            .evaluate(&fan.id, curve, &settings, &sensors, dt)
+                                            .map(|(duty, temp, sensor_lbl)| {
+                                                fan.active_sensor_name = Some(sensor_lbl);
+                                                fan.active_sensor_temp = Some(temp);
+                                                duty
+                                            })
+                                    }),
+                            }
                         };
 
                         fan.target_duty_pct = target_duty;
@@ -241,7 +403,6 @@ impl DaemonSupervisor {
 
                         if should_apply {
                             if fan.id.starts_with("nvapi:gpu") {
-                                // Format: nvapi:gpu{idx}:fan:{cooler_id}
                                 let parts: Vec<&str> = fan.id.split(':').collect();
                                 if parts.len() == 4 {
                                     let gpu_idx = parts[1]
@@ -270,12 +431,14 @@ impl DaemonSupervisor {
                     }
 
                     sensors.sort_by(|a, b| a.name.cmp(&b.name));
-                    fans.sort_by(|a, b| a.name.cmp(&b.name));
+                    fans.sort_by(|a, b| a.id.cmp(&b.id));
 
                     *sup.cooling_snapshot.write().unwrap() = CoolingSnapshot {
                         sensors,
                         fans,
                         curves,
+                        profiles,
+                        active_profile_id,
                         nvapi_available,
                         pawnio_available,
                     };
@@ -288,7 +451,6 @@ impl DaemonSupervisor {
                     }
                 }
 
-                // Failsafe: restore all GPU fans to firmware Auto mode on exit
                 if let Some(ref nv) = nvapi {
                     nv.restore_all_auto();
                 }
@@ -326,7 +488,17 @@ impl DaemonSupervisor {
             present_keys.insert(format!("wled:{}:{}", w.host, w.port));
         }
 
-        // Shut down disconnected devices
+        // Preserve already-running NVAPI I2C GPU workers across USB polls
+        {
+            let workers = self.workers.lock().unwrap();
+            for w in workers.values() {
+                if w.source_key.starts_with("nvapi-i2c:") {
+                    present_keys.insert(w.source_key.clone());
+                }
+            }
+        }
+
+        // Shut down disconnected USB/WLED devices
         let removed: Vec<DeviceWorkerHandle> = {
             let mut workers = self.workers.lock().unwrap();
             let stale_keys: Vec<String> = workers
@@ -355,7 +527,7 @@ impl DaemonSupervisor {
             .map(|w| w.device_id.clone())
             .collect();
 
-        // USB HID native drivers
+        // 1. USB HID native drivers
         for ep in &endpoints {
             if !DriverRegistry::matches_hid(ep) {
                 continue;
@@ -374,7 +546,17 @@ impl DaemonSupervisor {
             self.spawn_worker(stable_id, ep.path.clone(), matched, &active_procs);
         }
 
-        // WLED network hosts
+        // 2. MSI GeForce RTX GPUs over NVAPI I2C
+        if self.enable_nvapi_rgb && !claimed_ids.iter().any(|id| id.starts_with("nvapi-i2c:")) {
+            for gpu in rrgb_drivers::vendors::msi_gpu::discover_msi_gpus() {
+                if !claimed_ids.contains(&gpu.id) {
+                    claimed_ids.insert(gpu.id.clone());
+                    self.spawn_worker(gpu.id.clone(), gpu.id, gpu.matched, &active_procs);
+                }
+            }
+        }
+
+        // 3. WLED network hosts
         for host in wled_hosts {
             let key = format!("wled:{}:{}", host.host, host.port);
             if claimed_ids.contains(&key) {
@@ -779,7 +961,25 @@ impl DaemonSupervisor {
             }
             IpcRequest::SetFanMode { fan_id, mode } => {
                 let mut cfg = self.config.write().unwrap();
-                cfg.fan_modes.insert(fan_id, mode);
+                cfg.active_fan_modes_mut().insert(fan_id, mode);
+                let _ = cfg.save_to(&self.config_path);
+                IpcResponse::Ok
+            }
+            IpcRequest::ApplyFanModeToAll(mode) => {
+                let fan_ids: Vec<String> = self
+                    .cooling_snapshot
+                    .read()
+                    .unwrap()
+                    .fans
+                    .iter()
+                    .filter(|f| f.controllable)
+                    .map(|f| f.id.clone())
+                    .collect();
+                let mut cfg = self.config.write().unwrap();
+                let modes = cfg.active_fan_modes_mut();
+                for id in fan_ids {
+                    modes.insert(id, mode.clone());
+                }
                 let _ = cfg.save_to(&self.config_path);
                 IpcResponse::Ok
             }
@@ -796,13 +996,88 @@ impl DaemonSupervisor {
             IpcRequest::DeleteFanCurve(curve_id) => {
                 let mut cfg = self.config.write().unwrap();
                 cfg.fan_curves.retain(|c| c.id != curve_id);
-                for mode in cfg.fan_modes.values_mut() {
-                    if matches!(mode, FanControlMode::Curve { curve_id: id } if id == &curve_id) {
-                        *mode = FanControlMode::Auto;
+                for prof in &mut cfg.cooling_profiles {
+                    for mode in prof.fan_modes.values_mut() {
+                        if matches!(mode, FanControlMode::Curve { curve_id: id } if id == &curve_id) {
+                            *mode = FanControlMode::Auto;
+                        }
                     }
                 }
                 cfg.normalize();
                 let _ = cfg.save_to(&self.config_path);
+                IpcResponse::Ok
+            }
+            IpcRequest::SetActiveCoolingProfile(id) => {
+                let mut cfg = self.config.write().unwrap();
+                if cfg.cooling_profiles.iter().any(|p| p.id == id) {
+                    cfg.active_cooling_profile = id;
+                    let _ = cfg.save_to(&self.config_path);
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::CreateCoolingProfile(name) => {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    let mut cfg = self.config.write().unwrap();
+                    let id = trimmed.to_ascii_lowercase().replace(' ', "_");
+                    if !cfg.cooling_profiles.iter().any(|p| p.id == id) {
+                        let current_modes = cfg.active_fan_modes().clone();
+                        cfg.cooling_profiles.push(CoolingProfile {
+                            id: id.clone(),
+                            name: trimmed.to_string(),
+                            fan_modes: current_modes,
+                        });
+                    }
+                    cfg.active_cooling_profile = id;
+                    let _ = cfg.save_to(&self.config_path);
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::DeleteCoolingProfile(id) => {
+                let mut cfg = self.config.write().unwrap();
+                if cfg.cooling_profiles.len() > 1 {
+                    cfg.cooling_profiles.retain(|p| p.id != id);
+                    cfg.normalize();
+                    let _ = cfg.save_to(&self.config_path);
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::UpdateFanSettings { fan_id, settings } => {
+                let mut cfg = self.config.write().unwrap();
+                cfg.fan_settings.insert(fan_id, settings);
+                let _ = cfg.save_to(&self.config_path);
+                IpcResponse::Ok
+            }
+            IpcRequest::ApplyFanAccentToAll(hex) => {
+                let fan_ids: Vec<String> = self
+                    .cooling_snapshot
+                    .read()
+                    .unwrap()
+                    .fans
+                    .iter()
+                    .map(|f| f.id.clone())
+                    .collect();
+                let mut cfg = self.config.write().unwrap();
+                for id in fan_ids {
+                    cfg.fan_settings
+                        .entry(id)
+                        .or_insert_with(FanSettings::default)
+                        .accent_color = hex.clone();
+                }
+                let _ = cfg.save_to(&self.config_path);
+                IpcResponse::Ok
+            }
+            IpcRequest::CalibrateFan(fan_id) => {
+                self.calibrations.lock().unwrap().insert(
+                    fan_id,
+                    CalibrationJob {
+                        phase: CalibrationPhase::FindingStall,
+                        current_duty: 40.0,
+                        ticks_at_step: 0,
+                        stall_speed: None,
+                        start_speed: None,
+                    },
+                );
                 IpcResponse::Ok
             }
             IpcRequest::SetWledHosts(hosts) => {
@@ -847,7 +1122,7 @@ mod tests {
     #[test]
     fn supervisor_matches_builtin_asus_aura_and_streams_rgb() {
         let tmp_cfg = std::env::temp_dir()
-            .join(format!("rrgb_sup_v2_test_{}", std::process::id()))
+            .join(format!("rrgb_sup_v3_test_{}", std::process::id()))
             .join("config.toml");
 
         let mut cfg = AppConfig::default();
@@ -869,7 +1144,13 @@ mod tests {
         };
         let transport = Arc::new(MockHidTransport::new(vec![ep]));
         let notify = Arc::new(tokio::sync::Notify::new());
-        let sup = DaemonSupervisor::new(cfg, tmp_cfg.clone(), transport.clone(), notify);
+        let sup = DaemonSupervisor::new_with_options(
+            cfg,
+            tmp_cfg.clone(),
+            transport.clone(),
+            notify,
+            false,
+        );
         let render_join = sup.start_render_loop();
 
         thread::sleep(Duration::from_millis(120));
@@ -883,7 +1164,7 @@ mod tests {
             .unwrap()
             .writes
             .iter()
-            .any(|p| p[0] == 0xEC && p[1] == 0x40 && p[5..8] == [0x33, 0x66, 0x99]);
+            .any(|p| p[0] == 0xEC && p[1] == 0x40 && p[2] == 0x04 && p[5..8] == [0x33, 0x66, 0x99]);
         assert!(has_color);
 
         sup.request_shutdown();

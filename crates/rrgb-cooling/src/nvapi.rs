@@ -239,6 +239,9 @@ impl NvApiBackend {
                                     kind: SensorKind::Temperature,
                                     value: s.current_temp as f32,
                                     unit: "C".into(),
+                                    min_val: s.current_temp as f32,
+                                    max_val: s.current_temp as f32,
+                                    history: Vec::new(),
                                 });
                             }
                         }
@@ -267,6 +270,12 @@ impl NvApiBackend {
                                 target_duty_pct: None,
                                 mode: FanControlMode::Auto,
                                 controllable: self.set_coolers_control.is_some(),
+                                active_sensor_name: None,
+                                active_sensor_temp: None,
+                                rpm_history: Vec::new(),
+                                calibrating: false,
+                                calibration_stage: None,
+                                settings: Default::default(),
                             });
                         }
                     }
@@ -289,6 +298,12 @@ impl NvApiBackend {
                                 target_duty_pct: None,
                                 mode: FanControlMode::Auto,
                                 controllable: false,
+                                active_sensor_name: None,
+                                active_sensor_temp: None,
+                                rpm_history: Vec::new(),
+                                calibrating: false,
+                                calibration_stage: None,
+                                settings: Default::default(),
                             });
                         }
                     }

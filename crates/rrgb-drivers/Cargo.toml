@@ -8,3 +8,4 @@ license.workspace = true
 anyhow.workspace = true
 hidapi.workspace = true
 rrgb-core.workspace = true
+windows-sys.workspace = true

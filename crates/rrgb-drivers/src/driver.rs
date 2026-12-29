@@ -305,6 +305,7 @@ impl DriverRegistry {
         vec![
             vendors::asus_aura::driver_info(),
             vendors::corsair_commander_core::driver_info(),
+            vendors::msi_gpu::driver_info(),
             vendors::corsair_node::driver_info(),
             vendors::nzxt::driver_info(),
             vendors::lian_li::driver_info(),
