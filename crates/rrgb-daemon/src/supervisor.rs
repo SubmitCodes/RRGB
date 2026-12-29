@@ -2,11 +2,16 @@ use crate::win_sys::{current_process_rss_bytes, running_process_names};
 use rrgb_cooling::{FanCurveEngine, NvApiBackend, is_pawnio_installed};
 use rrgb_core::{
     AppConfig, BuiltInEffectRenderer, CanvasFrame, CoolingProfile, CoolingSnapshot, DaemonMetrics,
-    DaemonStateSnapshot, DeviceSnapshot, DeviceStatus, EffectRenderer, FanControlMode, FanSettings,
-    IpcRequest, IpcResponse, LayoutPlacement, ParamValue, SensorKind, builtin_component_presets,
+    DaemonStateSnapshot, DetectedRamModule, DeviceSnapshot, DeviceStatus, EffectRenderer,
+    FanControlMode, FanSettings, IpcRequest, IpcResponse, LayoutPlacement, ParamValue, SensorKind,
+    SystemHardwareStatus, builtin_component_presets,
 };
 use rrgb_drivers::driver::MatchedDriver;
-use rrgb_drivers::{CoolingTelemetry, DeviceRuntimeContext, DriverRegistry, HidTransport};
+use rrgb_drivers::{
+    CoolingTelemetry, DeviceRuntimeContext, DriverRegistry, HidTransport,
+    detect_installed_ram_modules, discover_smbus_buses, is_pawnio_driver_present,
+    is_process_elevated,
+};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -34,6 +39,7 @@ enum WorkerCommand {
         channel_idx: usize,
         duty_pct: Option<f32>,
     },
+    Identify,
     Suspend,
     Resume,
     Shutdown(bool),
@@ -73,12 +79,15 @@ pub struct FrameBroadcast {
 pub struct DaemonSupervisor {
     config: RwLock<AppConfig>,
     config_path: PathBuf,
+    config_dirty: AtomicBool,
     workers: Mutex<HashMap<String, DeviceWorkerHandle>>,
     transport: Arc<dyn HidTransport>,
-    enable_nvapi_rgb: bool,
+    enable_hardware_buses: bool,
     frame_tx: watch::Sender<FrameBroadcast>,
     frame_rx: watch::Receiver<FrameBroadcast>,
     cooling_snapshot: RwLock<CoolingSnapshot>,
+    system_status: RwLock<SystemHardwareStatus>,
+    detected_ram: Vec<DetectedRamModule>,
     calibrations: Mutex<HashMap<String, CalibrationJob>>,
     actual_fps_x100: AtomicU32,
     running: AtomicBool,
@@ -101,7 +110,7 @@ impl DaemonSupervisor {
         config_path: PathBuf,
         transport: Arc<dyn HidTransport>,
         shutdown_notify: Arc<tokio::sync::Notify>,
-        enable_nvapi_rgb: bool,
+        enable_hardware_buses: bool,
     ) -> Arc<Self> {
         let mut first_canvas = CanvasFrame::default();
         if !config.paused {
@@ -114,22 +123,39 @@ impl DaemonSupervisor {
             paused: config.paused,
         };
         let (frame_tx, frame_rx) = watch::channel(initial_frame);
+        let pawnio = is_pawnio_installed() || is_pawnio_driver_present();
         let initial_cooling = CoolingSnapshot {
             curves: config.fan_curves.clone(),
             profiles: config.cooling_profiles.clone(),
             active_profile_id: config.active_cooling_profile.clone(),
-            pawnio_available: is_pawnio_installed(),
+            pawnio_available: pawnio,
             ..Default::default()
+        };
+        let detected_ram = if enable_hardware_buses {
+            detect_installed_ram_modules()
+        } else {
+            Vec::new()
+        };
+        let initial_system = SystemHardwareStatus {
+            pawnio_installed: pawnio,
+            daemon_elevated: is_process_elevated(),
+            smbus_available: false,
+            smbus_bus_name: None,
+            smbus_error: None,
+            detected_ram: detected_ram.clone(),
         };
         let sup = Arc::new(Self {
             config: RwLock::new(config),
             config_path,
+            config_dirty: AtomicBool::new(false),
             workers: Mutex::new(HashMap::new()),
             transport,
-            enable_nvapi_rgb,
+            enable_hardware_buses,
             frame_tx,
             frame_rx,
             cooling_snapshot: RwLock::new(initial_cooling),
+            system_status: RwLock::new(initial_system),
+            detected_ram,
             calibrations: Mutex::new(HashMap::new()),
             actual_fps_x100: AtomicU32::new(0),
             running: AtomicBool::new(true),
@@ -138,6 +164,17 @@ impl DaemonSupervisor {
         });
         sup.sync_devices();
         sup
+    }
+
+    fn mark_config_dirty(&self) {
+        self.config_dirty.store(true, Ordering::Release);
+    }
+
+    fn flush_config_if_dirty(&self) {
+        if self.config_dirty.swap(false, Ordering::AcqRel) {
+            let cfg = self.config.read().unwrap().clone();
+            let _ = cfg.save_to(&self.config_path);
+        }
     }
 
     pub fn is_running(&self) -> bool {
@@ -471,6 +508,7 @@ impl DaemonSupervisor {
                         if !sup.running.load(Ordering::Relaxed) {
                             break;
                         }
+                        sup.flush_config_if_dirty();
                         thread::sleep(Duration::from_millis(100));
                     }
                 }
@@ -488,11 +526,11 @@ impl DaemonSupervisor {
             present_keys.insert(format!("wled:{}:{}", w.host, w.port));
         }
 
-        // Preserve already-running NVAPI I2C GPU workers across USB polls
+        // Preserve already-running NVAPI I2C GPU and SMBus DRAM workers across USB polls
         {
             let workers = self.workers.lock().unwrap();
             for w in workers.values() {
-                if w.source_key.starts_with("nvapi-i2c:") {
+                if w.source_key.starts_with("nvapi-i2c:") || w.source_key.starts_with("smbus:") {
                     present_keys.insert(w.source_key.clone());
                 }
             }
@@ -547,7 +585,7 @@ impl DaemonSupervisor {
         }
 
         // 2. MSI GeForce RTX GPUs over NVAPI I2C
-        if self.enable_nvapi_rgb && !claimed_ids.iter().any(|id| id.starts_with("nvapi-i2c:")) {
+        if self.enable_hardware_buses && !claimed_ids.iter().any(|id| id.starts_with("nvapi-i2c:")) {
             for gpu in rrgb_drivers::vendors::msi_gpu::discover_msi_gpus() {
                 if !claimed_ids.contains(&gpu.id) {
                     claimed_ids.insert(gpu.id.clone());
@@ -556,7 +594,31 @@ impl DaemonSupervisor {
             }
         }
 
-        // 3. WLED network hosts
+        // 3. SMBus RGB DRAM (Corsair Vengeance Pro / Dominator via PawnIO)
+        if self.enable_hardware_buses && !claimed_ids.iter().any(|id| id.starts_with("smbus:")) {
+            let pawnio_installed = is_pawnio_installed() || is_pawnio_driver_present();
+            let probe = discover_smbus_buses();
+            let bus_name = probe.buses.first().map(|b| b.bus_name().to_string());
+            let smbus_ok = !probe.buses.is_empty();
+            if smbus_ok {
+                for ram in rrgb_drivers::vendors::corsair_dram::discover_corsair_dram(&probe.buses) {
+                    if !claimed_ids.contains(&ram.id) {
+                        claimed_ids.insert(ram.id.clone());
+                        self.spawn_worker(ram.id.clone(), ram.id, ram.matched, &active_procs);
+                    }
+                }
+            }
+            *self.system_status.write().unwrap() = SystemHardwareStatus {
+                pawnio_installed,
+                daemon_elevated: is_process_elevated(),
+                smbus_available: smbus_ok,
+                smbus_bus_name: bus_name,
+                smbus_error: probe.error,
+                detected_ram: self.detected_ram.clone(),
+            };
+        }
+
+        // 4. WLED network hosts
         for host in wled_hosts {
             let key = format!("wled:{}:{}", host.host, host.port);
             if claimed_ids.contains(&key) {
@@ -704,6 +766,10 @@ impl DaemonSupervisor {
                             } => {
                                 let _ = matched.driver.apply_fan_duty(channel_idx, duty_pct);
                             }
+                            WorkerCommand::Identify => {
+                                ctx.identify_until =
+                                    Some(Instant::now() + Duration::from_millis(1200));
+                            }
                             WorkerCommand::Suspend => {
                                 paused_by_suspend = true;
                                 let _ = matched.driver.shutdown(true, &ctx);
@@ -832,6 +898,7 @@ impl DaemonSupervisor {
 
     pub fn request_shutdown(&self) {
         self.running.store(false, Ordering::Relaxed);
+        self.flush_config_if_dirty();
         self.stop_all_workers(false);
         self.shutdown_notify.notify_waiters();
     }
@@ -861,6 +928,8 @@ impl DaemonSupervisor {
             paused: cfg.paused || self.suspended.load(Ordering::Relaxed),
         };
 
+        let system = self.system_status.read().unwrap().clone();
+
         DaemonStateSnapshot {
             config: cfg,
             devices,
@@ -868,6 +937,7 @@ impl DaemonSupervisor {
             available_components: builtin_component_presets(),
             cooling,
             metrics,
+            system,
         }
     }
 
@@ -876,27 +946,23 @@ impl DaemonSupervisor {
             IpcRequest::Ping => IpcResponse::Pong,
             IpcRequest::GetState => IpcResponse::State(Box::new(self.state_snapshot())),
             IpcRequest::SetEffect(effect) => {
-                let mut cfg = self.config.write().unwrap();
-                cfg.active_effect = effect;
-                let _ = cfg.save_to(&self.config_path);
+                self.config.write().unwrap().active_effect = effect;
+                self.mark_config_dirty();
                 IpcResponse::Ok
             }
             IpcRequest::SetBrightness(b) => {
-                let mut cfg = self.config.write().unwrap();
-                cfg.brightness = b.clamp(0.0, 1.0);
-                let _ = cfg.save_to(&self.config_path);
+                self.config.write().unwrap().brightness = b.clamp(0.0, 1.0);
+                self.mark_config_dirty();
                 IpcResponse::Ok
             }
             IpcRequest::SetTargetFps(fps) => {
-                let mut cfg = self.config.write().unwrap();
-                cfg.target_fps = fps.clamp(10, 60);
-                let _ = cfg.save_to(&self.config_path);
+                self.config.write().unwrap().target_fps = fps.clamp(10, 60);
+                self.mark_config_dirty();
                 IpcResponse::Ok
             }
             IpcRequest::SetPaused(paused) => {
-                let mut cfg = self.config.write().unwrap();
-                cfg.paused = paused;
-                let _ = cfg.save_to(&self.config_path);
+                self.config.write().unwrap().paused = paused;
+                self.mark_config_dirty();
                 IpcResponse::Ok
             }
             IpcRequest::SetPlacement {
@@ -906,8 +972,8 @@ impl DaemonSupervisor {
                 {
                     let mut cfg = self.config.write().unwrap();
                     cfg.placements.insert(target_id.clone(), placement.clone());
-                    let _ = cfg.save_to(&self.config_path);
                 }
+                self.mark_config_dirty();
                 let workers = self.workers.lock().unwrap();
                 if let Some((dev_id, sub_id)) = target_id.split_once("::") {
                     if let Some(w) = workers.get(dev_id) {
@@ -921,6 +987,86 @@ impl DaemonSupervisor {
                         target_id,
                         placement,
                     });
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::IdentifyDevice(device_id) => {
+                let workers = self.workers.lock().unwrap();
+                if let Some(w) = workers.get(&device_id) {
+                    let _ = w.cmd_tx.send(WorkerCommand::Identify);
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::AutoArrangeLayout => {
+                let mut targets: Vec<(String, [u32; 2], bool)> = Vec::new();
+                {
+                    let workers = self.workers.lock().unwrap();
+                    let mut snaps: Vec<DeviceSnapshot> = workers
+                        .values()
+                        .map(|w| w.snapshot.read().unwrap().clone())
+                        .collect();
+                    snaps.sort_by(|a, b| a.name.cmp(&b.name));
+                    for dev in snaps {
+                        targets.push((dev.id.clone(), dev.size, dev.placement.enabled));
+                        for sub in dev.subdevices {
+                            targets.push((
+                                format!("{}::{}", dev.id, sub.id),
+                                sub.size,
+                                sub.placement.enabled,
+                            ));
+                        }
+                    }
+                }
+
+                let count = targets.len().max(1);
+                let cols = ((count as f32).sqrt().ceil() as usize).clamp(2, 4);
+                let rows = count.div_ceil(cols).max(1);
+                let cell_w = 280.0 / cols as f32;
+                let cell_h = 168.0 / rows as f32;
+
+                let mut updates = Vec::with_capacity(targets.len());
+                for (idx, (tid, size, enabled)) in targets.into_iter().enumerate() {
+                    let col = idx % cols;
+                    let row = idx / cols;
+                    let cx = 20.0 + (col as f32 + 0.5) * cell_w;
+                    let cy = 16.0 + (row as f32 + 0.5) * cell_h;
+                    let max_dim = size[0].max(size[1]).max(1) as f32;
+                    let scale = ((cell_w.min(cell_h) * 0.65) / max_dim).clamp(2.0, 8.0);
+                    updates.push((
+                        tid,
+                        LayoutPlacement {
+                            x: cx,
+                            y: cy,
+                            scale,
+                            rotation_deg: 0.0,
+                            enabled,
+                        },
+                    ));
+                }
+
+                {
+                    let mut cfg = self.config.write().unwrap();
+                    for (tid, pl) in &updates {
+                        cfg.placements.insert(tid.clone(), pl.clone());
+                    }
+                }
+                self.mark_config_dirty();
+
+                let workers = self.workers.lock().unwrap();
+                for (tid, pl) in updates {
+                    if let Some((dev_id, sub_id)) = tid.split_once("::") {
+                        if let Some(w) = workers.get(dev_id) {
+                            let _ = w.cmd_tx.send(WorkerCommand::SetPlacement {
+                                target_id: sub_id.to_string(),
+                                placement: pl,
+                            });
+                        }
+                    } else if let Some(w) = workers.get(&tid) {
+                        let _ = w.cmd_tx.send(WorkerCommand::SetPlacement {
+                            target_id: tid,
+                            placement: pl,
+                        });
+                    }
                 }
                 IpcResponse::Ok
             }

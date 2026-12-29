@@ -7,6 +7,7 @@ use rrgb_core::{
     SensorReading, SubdeviceInfo, builtin_component_presets,
 };
 use std::collections::{BTreeMap, VecDeque};
+use std::time::Instant;
 
 const MAX_LOGS: usize = 40;
 
@@ -32,6 +33,7 @@ pub struct DeviceRuntimeContext {
     pub parameters: Vec<ControllableParameter>,
     pub parameter_values: BTreeMap<String, ParamValue>,
     pub logs: VecDeque<String>,
+    pub identify_until: Option<Instant>,
 }
 
 impl DeviceRuntimeContext {
@@ -64,6 +66,7 @@ impl DeviceRuntimeContext {
             parameters,
             parameter_values: values,
             logs: VecDeque::new(),
+            identify_until: None,
         }
     }
 
@@ -79,9 +82,23 @@ impl DeviceRuntimeContext {
     }
 
     pub fn forced_color(&self) -> Option<Rgb> {
+        if let Some(until) = self.identify_until {
+            let now = Instant::now();
+            if now < until {
+                let rem_ms = until.duration_since(now).as_millis();
+                return Some(if (rem_ms / 180) % 2 == 0 {
+                    Rgb::new(255, 255, 255)
+                } else {
+                    Rgb::new(79, 140, 255)
+                });
+            }
+        }
+        if !self.placement.enabled {
+            return Some(Rgb::BLACK);
+        }
         if self.param_str("LightingMode") == Some("Forced") {
-            let hex = self.param_str("forcedColor").unwrap_or("#009bde");
-            return Some(Rgb::from_hex(hex).unwrap_or(Rgb::new(0, 155, 222)));
+            let hex = self.param_str("forcedColor").unwrap_or("#4f8cff");
+            return Some(Rgb::from_hex(hex).unwrap_or(Rgb::new(79, 140, 255)));
         }
         None
     }
@@ -243,7 +260,7 @@ pub fn standard_rgb_parameters(extra: Vec<ControllableParameter>) -> Vec<Control
             min: None,
             max: None,
             values: vec![],
-            default: Some(ParamValue::String("#009bde".into())),
+            default: Some(ParamValue::String("#4f8cff".into())),
         },
         ControllableParameter {
             property: "shutdownColor".into(),
@@ -305,6 +322,7 @@ impl DriverRegistry {
         vec![
             vendors::asus_aura::driver_info(),
             vendors::corsair_commander_core::driver_info(),
+            vendors::corsair_dram::driver_info(),
             vendors::msi_gpu::driver_info(),
             vendors::corsair_node::driver_info(),
             vendors::nzxt::driver_info(),

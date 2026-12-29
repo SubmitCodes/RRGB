@@ -3,6 +3,7 @@ use crate::cooling::{CoolingSnapshot, FanControlMode, FanCurveConfig, FanSetting
 use crate::effects::EffectConfig;
 use crate::model::{
     BuiltInDriverInfo, ComponentDef, DaemonMetrics, DeviceSnapshot, LayoutPlacement, ParamValue,
+    SystemHardwareStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
@@ -29,6 +30,8 @@ pub struct DaemonStateSnapshot {
     pub available_components: Vec<ComponentDef>,
     pub cooling: CoolingSnapshot,
     pub metrics: DaemonMetrics,
+    #[serde(default)]
+    pub system: SystemHardwareStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,6 +74,8 @@ pub enum IpcRequest {
     ApplyFanAccentToAll(String),
     CalibrateFan(String),
     SetWledHosts(Vec<WledHostConfig>),
+    IdentifyDevice(String),
+    AutoArrangeLayout,
     RescanDevices,
     GetPreviewFrame {
         width: u32,

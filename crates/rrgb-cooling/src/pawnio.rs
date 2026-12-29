@@ -1,9 +1,15 @@
+use std::path::Path;
 use std::ptr;
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::CreateFileW;
 
-/// Checks if the signed PawnIO kernel driver (`\\.\PawnIO`) is installed for motherboard SuperIO fan access.
+/// Checks if the signed PawnIO kernel driver (`\Device\PawnIO` / `PawnIO.sys`) is installed.
 pub fn is_pawnio_installed() -> bool {
+    if Path::new(r"C:\Program Files\PawnIO").exists()
+        || Path::new(r"C:\Windows\System32\drivers\PawnIO.sys").exists()
+    {
+        return true;
+    }
     let path: Vec<u16> = "\\\\.\\PawnIO\0".encode_utf16().collect();
     unsafe {
         let h = CreateFileW(
@@ -19,7 +25,7 @@ pub fn is_pawnio_installed() -> bool {
             CloseHandle(h);
             true
         } else {
-            false
+            GetLastError() == 5 // ACCESS_DENIED still means the device exists
         }
     }
 }

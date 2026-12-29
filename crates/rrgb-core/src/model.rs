@@ -270,6 +270,26 @@ pub struct BuiltInDriverInfo {
     pub supported_pid_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DetectedRamModule {
+    pub slot: String,
+    pub manufacturer: String,
+    pub part_number: String,
+    pub size_mb: u32,
+    pub speed_mts: u32,
+    pub rgb_likely: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SystemHardwareStatus {
+    pub pawnio_installed: bool,
+    pub daemon_elevated: bool,
+    pub smbus_available: bool,
+    pub smbus_bus_name: Option<String>,
+    pub smbus_error: Option<String>,
+    pub detected_ram: Vec<DetectedRamModule>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DaemonMetrics {
     pub actual_fps: f32,
