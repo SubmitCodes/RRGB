@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rrgb-core",
+    "crates/rrgb-plugin-host",
+    "crates/rrgb-daemon",
+    "crates/rrgb-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+dirs = "6"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.31"
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
+rquickjs = { version = "0.9", features = ["classes", "array-buffer", "loader"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tray-icon = "0.20"
+walkdir = "2"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+rrgb-core = { path = "crates/rrgb-core" }
+rrgb-plugin-host = { path = "crates/rrgb-plugin-host" }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

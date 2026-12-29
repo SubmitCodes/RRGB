@@ -1,0 +1,12 @@
+[package]
+name = "rrgb-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+eframe.workspace = true
+egui.workspace = true
+rrgb-core.workspace = true
+windows-sys.workspace = true
