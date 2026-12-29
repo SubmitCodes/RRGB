@@ -226,7 +226,7 @@ pub struct FanSettings {
 }
 
 fn default_accent_hex() -> String {
-    "#009bde".into()
+    "#e07a3d".into()
 }
 fn default_true_flag() -> bool {
     true

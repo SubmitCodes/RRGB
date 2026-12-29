@@ -1,5 +1,11 @@
 use crate::client::DaemonClient;
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2};
+use crate::theme::{
+    self, ACCENT, BG_WELL, RADIUS_CONTROL, RADIUS_SMALL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use egui::{
+    Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle,
+    Ui, Vec2,
+};
 use rrgb_core::{
     CANVAS_HEIGHT, CANVAS_WIDTH, CanvasFrame, DaemonStateSnapshot, IpcRequest, LayoutPlacement,
 };
@@ -31,6 +37,22 @@ struct CanvasItem {
     placement: LayoutPlacement,
 }
 
+fn short_canvas_label(raw: &str) -> String {
+    let trimmed = raw
+        .replace("RGB Hub (Ports 1-6) - ", "")
+        .replace("ARGB Fan - ", "Fan ")
+        .replace(" (Corsair SP/ML)", "")
+        .replace(" (Corsair HD/LL Inner)", "")
+        .replace("NVIDIA GeForce ", "");
+    if trimmed.chars().count() > 26 {
+        let mut s: String = trimmed.chars().take(25).collect();
+        s.push('…');
+        s
+    } else {
+        trimmed
+    }
+}
+
 pub fn show(
     ui: &mut Ui,
     state: &DaemonStateSnapshot,
@@ -39,14 +61,12 @@ pub fn show(
     client: &mut DaemonClient,
     needs_refresh: &mut bool,
 ) {
-    ui.heading("2D Spatial Canvas Layout");
-    ui.label(
-        RichText::new(
-            "Drag devices and subdevices on the 320x200 virtual canvas to position their LEDs in real time.",
-        )
-        .weak(),
+    theme::page_header(
+        ui,
+        "Spatial layout",
+        "Position and scale devices on the 320×200 lighting canvas",
     );
-    ui.add_space(6.0);
+    ui.add_space(20.0);
 
     let mut items = Vec::new();
     for dev in &state.devices {
@@ -68,7 +88,6 @@ pub fn show(
         }
     }
 
-    // Apply smooth local drag override before next state refresh arrives
     if let Some((ref id, ref pl)) = view.local_override {
         if let Some(it) = items.iter_mut().find(|i| &i.target_id == id) {
             it.placement = pl.clone();
@@ -76,8 +95,8 @@ pub fn show(
     }
 
     let avail = ui.available_size();
-    let max_w = (avail.x - 8.0).max(320.0);
-    let max_h = (avail.y - 110.0).max(200.0);
+    let max_w = (avail.x - 4.0).max(320.0);
+    let max_h = (avail.y - 96.0).max(200.0);
     let aspect = CANVAS_WIDTH as f32 / CANVAS_HEIGHT as f32;
     let (draw_w, draw_h) = if max_w / max_h > aspect {
         (max_h * aspect, max_h)
@@ -85,10 +104,10 @@ pub fn show(
         (max_w, max_w / aspect)
     };
 
-    let (canvas_rect, response) = ui.allocate_exact_size(Vec2::new(draw_w, draw_h), Sense::click_and_drag());
+    let (canvas_rect, response) =
+        ui.allocate_exact_size(Vec2::new(draw_w, draw_h), Sense::click_and_drag());
     let painter = ui.painter_at(canvas_rect);
 
-    // Background or live preview texture
     if let Some(tex) = preview_tex {
         painter.image(
             tex.id(),
@@ -97,20 +116,15 @@ pub fn show(
             Color32::WHITE,
         );
     } else {
-        painter.rect_filled(canvas_rect, 4.0, Color32::from_rgb(20, 22, 28));
+        painter.rect_filled(canvas_rect, CornerRadius::same(RADIUS_CONTROL), BG_WELL);
     }
-    painter.rect_stroke(
-        canvas_rect,
-        4.0,
-        Stroke::new(1.0_f32, Color32::from_gray(75)),
-        StrokeKind::Inside,
-    );
 
     let sx = canvas_rect.width() / CANVAS_WIDTH as f32;
     let sy = canvas_rect.height() / CANVAS_HEIGHT as f32;
-    let to_screen = |cx: f32, cy: f32| Pos2::new(canvas_rect.left() + cx * sx, canvas_rect.top() + cy * sy);
+    let to_screen = |cx: f32, cy: f32| {
+        Pos2::new(canvas_rect.left() + cx * sx, canvas_rect.top() + cy * sy)
+    };
 
-    // Pointer interaction: select and drag boxes
     if response.drag_started() || response.clicked() {
         if let Some(ptr) = response.interact_pointer_pos() {
             let mut hit = None;
@@ -132,8 +146,10 @@ pub fn show(
         if let Some(ref drag_id) = view.dragging_target.clone() {
             if let Some(item) = items.iter_mut().find(|i| &i.target_id == drag_id) {
                 let delta = response.drag_delta();
-                item.placement.x = (item.placement.x + delta.x / sx).clamp(0.0, CANVAS_WIDTH as f32);
-                item.placement.y = (item.placement.y + delta.y / sy).clamp(0.0, CANVAS_HEIGHT as f32);
+                item.placement.x =
+                    (item.placement.x + delta.x / sx).clamp(0.0, CANVAS_WIDTH as f32);
+                item.placement.y =
+                    (item.placement.y + delta.y / sy).clamp(0.0, CANVAS_HEIGHT as f32);
                 view.local_override = Some((drag_id.clone(), item.placement.clone()));
 
                 if view.last_ipc_push.elapsed() >= Duration::from_millis(33) {
@@ -158,48 +174,63 @@ pub fn show(
         view.dragging_target = None;
     }
 
-    // Paint device overlays and LED points
     for item in &items {
         let selected = view.selected_target_id.as_deref() == Some(&item.target_id);
         let rect = item_screen_rect(item, &to_screen, sx, sy);
         let fill = if !item.placement.enabled {
-            Color32::from_rgba_unmultiplied(40, 40, 45, 110)
+            Color32::from_rgba_unmultiplied(15, 15, 19, 150)
         } else if selected {
-            Color32::from_rgba_unmultiplied(0, 190, 235, 55)
+            Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 44)
         } else {
-            Color32::from_rgba_unmultiplied(20, 24, 30, 80)
+            Color32::from_rgba_unmultiplied(15, 15, 19, 86)
         };
         let border = if selected {
-            Stroke::new(2.0_f32, Color32::from_rgb(0, 215, 255))
+            Stroke::new(2.0_f32, ACCENT)
         } else {
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(220, 230, 240, 160))
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(245, 245, 248, 160))
         };
-        painter.rect_filled(rect, 3.0, fill);
-        painter.rect_stroke(rect, 3.0, border, StrokeKind::Inside);
+        painter.rect(rect, CornerRadius::same(RADIUS_SMALL), fill, border, StrokeKind::Inside);
 
         for pos in &item.led_positions {
             let [cx, cy] = CanvasFrame::project_point(&item.placement, item.size, *pos);
-            painter.circle_filled(to_screen(cx, cy), 2.5, Color32::from_rgba_unmultiplied(255, 255, 255, 200));
+            let p = to_screen(cx, cy);
+            painter.circle_filled(p, 3.3, Color32::from_rgba_unmultiplied(15, 15, 19, 170));
+            painter.circle_filled(p, 2.2, Color32::from_rgba_unmultiplied(255, 255, 255, 235));
         }
 
-        painter.text(
-            Pos2::new(rect.left() + 4.0, rect.top() + 3.0),
-            egui::Align2::LEFT_TOP,
-            &item.label,
-            egui::FontId::proportional(11.0),
-            Color32::WHITE,
+        // Legible dark backing pill behind each device label
+        let short_lbl = short_canvas_label(&item.label);
+        let font = FontId::proportional(11.0);
+        let galley = painter.layout_no_wrap(short_lbl, font, TEXT_PRIMARY);
+        let pill_w = galley.size().x + 10.0;
+        let pill_h = galley.size().y + 4.0;
+        let pill_x = (rect.left() + 4.0).clamp(
+            canvas_rect.left() + 4.0,
+            (canvas_rect.right() - pill_w - 4.0).max(canvas_rect.left() + 4.0),
         );
+        let pill_y = (rect.top() + 4.0).clamp(
+            canvas_rect.top() + 4.0,
+            (canvas_rect.bottom() - pill_h - 4.0).max(canvas_rect.top() + 4.0),
+        );
+        let pill = Rect::from_min_size(Pos2::new(pill_x, pill_y), Vec2::new(pill_w, pill_h));
+        painter.rect_filled(
+            pill,
+            CornerRadius::same(4),
+            Color32::from_rgba_unmultiplied(16, 16, 20, 205),
+        );
+        painter.galley(Pos2::new(pill.left() + 5.0, pill.top() + 2.0), galley, TEXT_PRIMARY);
     }
 
-    // Selected placement transform controls
-    ui.add_space(8.0);
-    if let Some(sel_id) = view.selected_target_id.clone() {
-        if let Some(item) = items.iter().find(|i| i.target_id == sel_id) {
-            let mut pl = item.placement.clone();
-            let mut edited = false;
-            ui.group(|ui| {
+    ui.add_space(16.0);
+    theme::card_frame().show(ui, |ui| {
+        ui.set_min_width((draw_w - 36.0).max(240.0));
+        if let Some(sel_id) = view.selected_target_id.clone() {
+            if let Some(item) = items.iter().find(|i| i.target_id == sel_id) {
+                let mut pl = item.placement.clone();
+                let mut edited = false;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&item.label).strong());
+                    ui.label(theme::semibold(&item.label, 13.5, TEXT_PRIMARY));
+                    ui.add_space(12.0);
                     edited |= ui
                         .add(egui::Slider::new(&mut pl.x, 0.0..=CANVAS_WIDTH as f32).text("X"))
                         .changed();
@@ -210,24 +241,28 @@ pub fn show(
                         .add(egui::Slider::new(&mut pl.scale, 1.0..=24.0).text("Scale"))
                         .changed();
                     edited |= ui
-                        .add(egui::Slider::new(&mut pl.rotation_deg, 0.0..=360.0).text("Rot"))
+                        .add(egui::Slider::new(&mut pl.rotation_deg, 0.0..=360.0).text("Angle"))
                         .changed();
                     edited |= ui.checkbox(&mut pl.enabled, "Enabled").changed();
                 });
-            });
-            if edited {
-                let _ = client.request(&IpcRequest::SetPlacement {
-                    target_id: sel_id,
-                    placement: pl,
-                });
-                *needs_refresh = true;
+                if edited {
+                    let _ = client.request(&IpcRequest::SetPlacement {
+                        target_id: sel_id,
+                        placement: pl,
+                    });
+                    *needs_refresh = true;
+                }
             }
+        } else if items.is_empty() {
+            ui.label(RichText::new("No active devices to arrange").size(13.0).color(TEXT_MUTED));
+        } else {
+            ui.label(
+                RichText::new("Click any device box above to adjust position, scale, or rotation")
+                    .size(13.0)
+                    .color(TEXT_SECONDARY),
+            );
         }
-    } else if items.is_empty() {
-        ui.label(RichText::new("No active devices to arrange on the canvas yet.").weak());
-    } else {
-        ui.label(RichText::new("Click any device box above to edit scale, rotation, or enabled state.").weak());
-    }
+    });
 }
 
 fn item_screen_rect(
@@ -236,8 +271,8 @@ fn item_screen_rect(
     sx: f32,
     sy: f32,
 ) -> Rect {
-    let w = (item.size[0].max(1) as f32 * item.placement.scale).max(16.0);
-    let h = (item.size[1].max(1) as f32 * item.placement.scale).max(12.0);
+    let w = (item.size[0].max(1) as f32 * item.placement.scale).max(20.0);
+    let h = (item.size[1].max(1) as f32 * item.placement.scale).max(16.0);
     let center = to_screen(item.placement.x, item.placement.y);
     Rect::from_center_size(center, Vec2::new(w * sx, h * sy))
 }
